@@ -1,0 +1,17 @@
+{
+  "name": "testagent4-target-store",
+  "version": "1.0.0",
+  "description": "Upgraded Enterprise E-Commerce Target & 16-Cause Real Chaos Testbed for Self-Healing v4",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "mongodb": "^7.7.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

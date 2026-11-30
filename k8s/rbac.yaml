@@ -1,0 +1,59 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: testagent4-sa
+  namespace: test-lab
+  labels:
+    app: testagent4-console-app
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: testagent4-namespace-role
+  namespace: test-lab
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments", "deployments/scale", "replicasets"]
+    verbs: ["get", "list", "watch", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["pods", "events"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: testagent4-namespace-binding
+  namespace: test-lab
+subjects:
+  - kind: ServiceAccount
+    name: testagent4-sa
+    namespace: test-lab
+roleRef:
+  kind: Role
+  name: testagent4-namespace-role
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: testagent4-nodes-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: testagent4-nodes-reader-binding
+subjects:
+  - kind: ServiceAccount
+    name: testagent4-sa
+    namespace: test-lab
+roleRef:
+  kind: ClusterRole
+  name: testagent4-nodes-reader
+  apiGroup: rbac.authorization.k8s.io

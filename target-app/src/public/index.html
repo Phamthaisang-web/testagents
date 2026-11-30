@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>NovaTech V4 Target Store | K8s Self-Healing Lab</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="top-bar">
+    <span>☸️ <strong>TestAgent4 Target Storefront</strong> &bull; Pod: <code id="podHostname">--</code> &bull; Version: <code id="appVersionBadge">v1.0.0-stable</code> &bull; Active DB: <code id="activeDbName">--</code></span>
+    <span class="fault-pill" id="faultBannerPill">🟢 HỆ THỐNG KHỎE MẠNH</span>
+  </div>
+
+  <header class="navbar">
+    <div class="nav-inner">
+      <div class="brand">
+        <div class="logo">N4</div>
+        <div>
+          <div class="brand-title">NovaTech Enterprise Store v4</div>
+          <div class="brand-sub">Target App cho Bộ Kiểm Thử 16 Nguyên Nhân Gốc &amp; Full Self-Healing Actions</div>
+        </div>
+      </div>
+
+      <div class="search-box">
+        <input type="text" id="searchInput" placeholder="Tìm sản phẩm hạ tầng, GPU, Kubernetes...">
+        <button id="btnSearch">🔍 Tìm</button>
+      </div>
+
+      <div class="nav-actions">
+        <button class="btn-outline" id="btnToggleDbFailover">🔀 Đổi DB Master/Replace</button>
+        <button class="btn-primary" id="btnOpenCart">🛒 Giỏ Hàng (<span id="cartCount">0</span>)</button>
+      </div>
+    </div>
+  </header>
+
+  <section class="telemetry-strip">
+    <div class="metric-chip"><span>RPS Live</span><strong id="mRps">0.0</strong></div>
+    <div class="metric-chip"><span>Độ trễ TB</span><strong id="mLatency">0 ms</strong></div>
+    <div class="metric-chip"><span>Lỗi 5xx</span><strong id="m5xx">0.0%</strong></div>
+    <div class="metric-chip"><span>RAM RSS / Leak</span><strong id="mRam">0 MB</strong></div>
+    <div class="metric-chip"><span>Ổ đĩa (/tmp)</span><strong id="mDisk">12%</strong></div>
+    <div class="metric-chip"><span>CPU Sim</span><strong id="mCpu">0%</strong></div>
+    <div class="metric-chip"><span>Active Faults</span><strong id="mFaults">None</strong></div>
+  </section>
+
+  <main class="container">
+    <div class="section-head">
+      <h2>Danh Mục Thiết Bị &amp; Hạ Tầng Doanh Nghiệp</h2>
+      <span id="productsMeta" class="meta-text">Đang tải...</span>
+    </div>
+    <div class="products-grid" id="productsGrid"></div>
+  </main>
+
+  <div class="modal" id="cartModal" style="display: none;">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>🛒 Giỏ Hàng &amp; Thanh Toán Thử Nghiệm</h3>
+        <button id="btnCloseCart" class="close-btn">✕</button>
+      </div>
+      <div id="cartItems" class="cart-items"></div>
+      <div class="modal-footer">
+        <input type="text" id="customerNameInput" value="Khách Doanh Nghiệp V4" placeholder="Tên doanh nghiệp">
+        <button id="btnCheckoutOrder" class="btn-primary">Thanh Toán (POST /api/cart/checkout)</button>
+      </div>
+      <div id="checkoutStatusMsg" class="status-msg"></div>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

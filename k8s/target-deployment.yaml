@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: testagent4-store-app
+  namespace: test-lab
+  labels:
+    app: testagent4-store-app
+    suite: testagent4
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: testagent4-store-app
+  template:
+    metadata:
+      labels:
+        app: testagent4-store-app
+        suite: testagent4
+      annotations:
+        app.kubernetes.io/version: v1.0.0-stable
+    spec:
+      containers:
+        - name: target-server
+          image: testagent4-target-store:1.0.0
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8080
+          env:
+            - name: PORT
+              value: "8080"
+            - name: APP_VERSION
+              value: "v1.0.0-stable"
+            - name: SIMULATE_5XX_REGRESSION
+              value: "false"
+            - name: SIMULATE_FATAL_CRASH
+              value: "false"
+            - name: SIMULATE_LIVENESS_FAIL
+              value: "false"
+            - name: SIMULATE_READINESS_FAIL
+              value: "false"
+            - name: SIMULATE_PROBE_DELAY_MS
+              value: "0"
+            - name: MONGODB_URI
+              value: "mongodb://mongodb-0.mongodb-service.test-lab.svc.cluster.local:27017/testagent4_master_db?directConnection=true&serverSelectionTimeoutMS=4000"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          volumeMounts:
+            - name: tmp-emptydir
+              mountPath: /tmp
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 12
+            periodSeconds: 10
+            timeoutSeconds: 8
+            failureThreshold: 6
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 8
+            periodSeconds: 5
+            timeoutSeconds: 6
+            failureThreshold: 4
+      volumes:
+        - name: tmp-emptydir
+          emptyDir:
+            sizeLimit: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: testagent4-store-service
+  namespace: test-lab
+  labels:
+    app: testagent4-store-app
+    suite: testagent4
+spec:
+  type: NodePort
+  selector:
+    app: testagent4-store-app
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      nodePort: 30897

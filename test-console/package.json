@@ -1,0 +1,16 @@
+{
+  "name": "testagent4-console",
+  "version": "1.0.0",
+  "description": "Comprehensive 16-Cause Chaos & All-Actions SRE Test Console v4",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.5",
+    "express": "^4.21.2"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

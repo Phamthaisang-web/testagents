@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: testagent4-console-app
+  namespace: test-lab
+  labels:
+    app: testagent4-console-app
+    suite: testagent4
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: testagent4-console-app
+  template:
+    metadata:
+      labels:
+        app: testagent4-console-app
+        suite: testagent4
+    spec:
+      serviceAccountName: testagent4-sa
+      containers:
+        - name: test-console
+          image: testagent4-console:1.0.0
+          imagePullPolicy: Never
+          ports:
+            - containerPort: 8080
+          env:
+            - name: PORT
+              value: "8080"
+            - name: TARGET_URL
+              value: "http://testagent4-store-service:8080"
+            - name: TARGET_DEPLOYMENT
+              value: "testagent4-store-app"
+            - name: TARGET_NAMESPACE
+              value: "test-lab"
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 4
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 5
+            failureThreshold: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: testagent4-console-service
+  namespace: test-lab
+  labels:
+    app: testagent4-console-app
+    suite: testagent4
+spec:
+  type: NodePort
+  selector:
+    app: testagent4-console-app
+  ports:
+    - name: http
+      port: 8080
+      targetPort: 8080
+      nodePort: 30898

@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TestAgent4 Console — Trung Tâm Kiểm Thử 16 Nguyên Nhân Gốc &amp; Đầy Đủ Actions</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header & Target Controls -->
+    <header class="topbar">
+      <div class="brand-block">
+        <div class="brand-logo">⚡</div>
+        <div>
+          <h1>TestAgent4 — 16 Root Causes &amp; Full Actions Lab</h1>
+          <p class="subtitle">Hệ thống giả lập sự cố thực &amp; kiểm thử toàn diện 16 nguyên nhân (4 nhóm) + 22 Kubernetes/Chaos Actions</p>
+        </div>
+      </div>
+
+      <div class="status-pills">
+        <span id="pill-worker" class="pill pill-idle">● Worker: Đang chờ</span>
+        <span id="pill-k8s" class="pill pill-warn">☸️ K8s: Đang kiểm tra...</span>
+        <span id="pill-target-health" class="pill pill-neutral">🎯 Target: Chưa ping</span>
+      </div>
+    </header>
+
+    <!-- Target & Quick Action Toolbar -->
+    <section class="toolbar card">
+      <div class="toolbar-row">
+        <div class="field-group target-preset-group">
+          <label for="target-preset">Mục tiêu nhanh (Target Preset)</label>
+          <select id="target-preset">
+            <option value="testagent4">🎯 TestAgent4 Store App (http://testagent4-store-service:8080)</option>
+            <option value="ecommerce">🛒 TestAgent3 E-Commerce (http://ecommerce-store-service:8080)</option>
+            <option value="local-v4">💻 Local TestAgent4 Target (http://localhost:30897)</option>
+            <option value="custom">✏️ URL Tùy Chỉnh...</option>
+          </select>
+        </div>
+
+        <div class="field-group target-url-group">
+          <label for="target-url">Target Base URL</label>
+          <input id="target-url" type="text" value="http://testagent4-store-service:8080" placeholder="http://testagent4-store-service:8080" />
+        </div>
+
+        <div class="field-group target-dep-group">
+          <label for="target-deployment">Target Deployment</label>
+          <input id="target-deployment" type="text" value="testagent4-store-app" placeholder="testagent4-store-app" />
+        </div>
+
+        <div class="toolbar-buttons">
+          <button id="btn-ping" class="btn btn-secondary" title="Kiểm tra /health của Target">📡 Ping</button>
+          <button id="btn-probe" class="btn btn-secondary" title="Gửi 1 HTTP Probe mẫu">🧪 1 Probe</button>
+          <button id="btn-stop" class="btn btn-warning" title="Dừng tấn công đang chạy">⏹ Dừng Tải</button>
+          <button id="btn-clean-all" class="btn btn-danger" title="Reset mọi cờ lỗi, xóa Pod Pending &amp; NetworkPolicy">🧹 Clean All</button>
+          <div class="export-group">
+            <a id="btn-export-json" class="btn btn-ghost" href="/api/attack/export?format=json" download="testagent4-report.json">⬇ JSON</a>
+            <a id="btn-export-csv" class="btn btn-ghost" href="/api/attack/export?format=csv" download="testagent4-report.csv">⬇ CSV</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Live KPI Telemetry Bar -->
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <span class="kpi-label">Tổng Requests Đã Bắn</span>
+        <strong id="kpi-sent" class="kpi-value">0</strong>
+        <span id="kpi-attack-name" class="kpi-sub">Hệ thống đang chờ lệnh</span>
+      </div>
+      <div class="kpi-card">
+        <span class="kpi-label">Tốc Độ / Tiến Độ</span>
+        <strong id="kpi-rps" class="kpi-value">0 RPS</strong>
+        <span id="kpi-timer" class="kpi-sub">0s / 0s</span>
+      </div>
+      <div class="kpi-card kpi-good">
+        <span class="kpi-label">HTTP 2xx Thành Công</span>
+        <strong id="kpi-2xx" class="kpi-value">0</strong>
+        <span id="kpi-4xx" class="kpi-sub">4xx: 0</span>
+      </div>
+      <div class="kpi-card kpi-danger">
+        <span class="kpi-label">Lỗi HTTP 5xx</span>
+        <strong id="kpi-5xx" class="kpi-value">0</strong>
+        <span id="kpi-5xx-rate" class="kpi-sub">Tỷ lệ: 0%</span>
+      </div>
+      <div class="kpi-card kpi-info">
+        <span class="kpi-label">Độ Trễ Trung Bình</span>
+        <strong id="kpi-latency" class="kpi-value">0 ms</strong>
+        <span id="kpi-net-err" class="kpi-sub">Network Drop: 0</span>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs-bar" role="tablist">
+      <button class="tab-btn active" data-tab="builder">⚙️ Tạo Tải &amp; Chọn Mức Độ</button>
+      <button class="tab-btn" data-tab="causes">🧬 16 Nguyên Nhân Gốc (25 Ca)</button>
+      <button class="tab-btn" data-tab="actions">🧪 Đầy Đủ 22 Actions</button>
+      <button class="tab-btn" data-tab="k8s">☸️ K8s Cluster &amp; Rollout Lab</button>
+      <button class="tab-btn" data-tab="console">📟 Terminal Live Stream</button>
+    </nav>
+
+    <!-- TAB 1: Load Builder & Intensity Configurator -->
+    <main class="tab-content">
+      <section id="tab-builder" class="tab-pane active">
+        <div class="builder-grid">
+          <div class="card panel">
+            <div class="panel-header">
+              <h2>⚡ Bộ Tạo Tải &amp; Sự Cố Tùy Chỉnh</h2>
+              <span class="badge badge-info">Thời gian + 4 Mức độ + Ramp Curve</span>
+            </div>
+
+            <div class="form-section">
+              <label for="builder-vector">1. Chọn Kịch Bản Tấn Công / Sự Cố</label>
+              <select id="builder-vector">
+                <option value="HTTP_FLOOD">🌊 HTTP_FLOOD — Bão truy cập /api/products (Kiểm tra lưu lượng)</option>
+                <option value="LEGIT_ORDER_SURGE">📦 LEGIT_ORDER_SURGE — Bão đặt hàng hợp lệ 0% 5xx (Scale Pod)</option>
+                <option value="CPU_BURNER">🔥 CPU_BURNER — Đốt CPU /api/search/heavy >= 90%</option>
+                <option value="MEMORY_LEAK">🧠 MEMORY_LEAK — Bơm rò rỉ RAM heap từ từ</option>
+                <option value="G1_MEM_OOM_REAL">💥 MEMORY_OOM_REAL — Ép tràn cgroup OOMKilled (Exit 137)</option>
+                <option value="SLOW_LATENCY">🐌 SLOW_LATENCY — Chèn độ trễ I/O vượt SLO (500-5000ms)</option>
+                <option value="MALFORMED_500">🚨 MALFORMED_500 — Bão lỗi HTTP 500 Internal Server Error (&gt;5%)</option>
+                <option value="G3_APP_502_503">📛 BAD_GATEWAY_502_503 — Bão lỗi HTTP 502 / 503</option>
+                <option value="G3_NET_IP_FLOOD">🛡️ IP_FLOOD — Tấn công flood giả lập IP 203.0.113.50 (401)</option>
+                <option value="MIXED_CHAOS">🌪️ MIXED_CHAOS — Bão đa vector (CPU + RAM + 500 + Latency)</option>
+              </select>
+            </div>
+
+            <div class="form-section">
+              <label>2. Chọn Mức Độ (4 Intensity Levels)</label>
+              <div id="builder-intensity-pills" class="intensity-grid">
+                <button type="button" class="intensity-card" data-level="low">
+                  <div class="int-top"><span>🟢 Mức Nhẹ</span><small>20 RPS</small></div>
+                  <div class="int-meta">12MB RAM · 500ms · Disk 86% · Scale 2</div>
+                </button>
+                <button type="button" class="intensity-card active" data-level="medium">
+                  <div class="int-top"><span>🟡 Mức Vừa</span><small>65 RPS</small></div>
+                  <div class="int-meta">30MB RAM · 1500ms · Disk 91.5% · Scale 3</div>
+                </button>
+                <button type="button" class="intensity-card" data-level="high">
+                  <div class="int-top"><span>🟠 Mức Nặng</span><small>140 RPS</small></div>
+                  <div class="int-meta">60MB RAM · 3000ms · Disk 94.5% · Scale 4</div>
+                </button>
+                <button type="button" class="intensity-card" data-level="extreme">
+                  <div class="int-top"><span>🔴 Mức Cực Đại</span><small>250 RPS</small></div>
+                  <div class="int-meta">120MB RAM · 5000ms · Disk 97% · Scale 5</div>
+                </button>
+              </div>
+            </div>
+
+            <div class="form-row-2">
+              <div class="form-section">
+                <label>3. Thời Gian Chạy (Duration Seconds)</label>
+                <div class="pill-choices" id="builder-duration-pills">
+                  <button type="button" class="choice-pill" data-dur="5">5s</button>
+                  <button type="button" class="choice-pill" data-dur="15">15s</button>
+                  <button type="button" class="choice-pill active" data-dur="30">30s</button>
+                  <button type="button" class="choice-pill" data-dur="60">60s</button>
+                  <button type="button" class="choice-pill" data-dur="120">120s</button>
+                  <button type="button" class="choice-pill" data-dur="300">300s</button>
+                </div>
+                <div class="inline-input">
+                  <span>Tùy chỉnh (5 - 600s):</span>
+                  <input id="builder-duration-input" type="number" min="5" max="600" value="30" />
+                </div>
+              </div>
+
+              <div class="form-section">
+                <label>4. Điều Chỉnh RPS Mục Tiêu (<span id="builder-rps-val">65</span> RPS)</label>
+                <input id="builder-rps-slider" type="range" min="5" max="350" value="65" />
+                <label class="mt-sm">5. Đường Cong Tăng Tải (Ramp Curve)</label>
+                <div class="pill-choices" id="builder-ramp-pills">
+                  <button type="button" class="choice-pill" data-ramp="instant">⚡ Instant</button>
+                  <button type="button" class="choice-pill" data-ramp="fast">🚀 Fast</button>
+                  <button type="button" class="choice-pill active" data-ramp="gradual">📈 Gradual</button>
+                  <button type="button" class="choice-pill" data-ramp="wave">🌊 Wave</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="builder-cta-row">
+              <button id="btn-start-attack" class="btn btn-primary btn-lg">🚀 BẮT ĐẦU PHÁT ĐỘNG TẢI</button>
+              <button id="btn-stop-attack-main" class="btn btn-danger btn-lg">⏹ DỪNG NGAY</button>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="panel-header">
+              <h2>🎛️ Điều Khiển Nhanh Pod &amp; Trạng Thái Target</h2>
+              <span class="badge badge-neutral">Live Actions</span>
+            </div>
+
+            <div class="quick-control-box">
+              <h3>📐 Scale Pod Nhanh (K8s SCALE_REPLICAS)</h3>
+              <p class="muted">Thực thi trực tiếp qua <code>/api/actions/run</code> với Deployment đang chọn.</p>
+              <div class="scale-buttons">
+                <button class="btn btn-secondary quick-scale" data-intensity="low">Nhẹ (2 Pods)</button>
+                <button class="btn btn-secondary quick-scale" data-intensity="medium">Vừa (3 Pods)</button>
+                <button class="btn btn-secondary quick-scale" data-intensity="high">Nặng (4 Pods)</button>
+                <button class="btn btn-secondary quick-scale" data-intensity="extreme">Cực Đại (5 Pods)</button>
+              </div>
+            </div>
+
+            <div class="quick-control-box">
+              <h3>🧪 Phím Tắt Chaos &amp; Khôi Phục</h3>
+              <div class="quick-action-grid">
+                <button class="btn btn-outline quick-act" data-action="FILL_DISK" data-intensity="high">💿 Đầy Đĩa 94.5%</button>
+                <button class="btn btn-outline quick-act" data-action="CLEANUP_STORAGE" data-intensity="low">🧹 Dọn Đĩa (/tmp)</button>
+                <button class="btn btn-outline quick-act" data-action="MEMORY_LEAK" data-intensity="high" data-dur="5">🧠 Bơm Leak RAM</button>
+                <button class="btn btn-outline quick-act" data-action="RESET_RAM" data-intensity="low">🧼 Xả Hết RAM</button>
+                <button class="btn btn-outline quick-act" data-action="DB_FAILOVER" data-intensity="medium">🔀 Đổi Master/Replace DB</button>
+                <button class="btn btn-outline quick-act" data-action="VERIFY_TRAFFIC" data-intensity="medium" data-dur="5">📊 Sampling 5s</button>
+              </div>
+            </div>
+
+            <div class="quick-control-box">
+              <h3>📝 Kết Quả Tác Vụ Gần Nhất</h3>
+              <div id="builder-quick-result" class="quick-result-box">Chưa có tác vụ nào được chạy trong phiên này.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: 16 Root Causes (4 Groups -> 25 Cases) -->
+      <section id="tab-causes" class="tab-pane">
+        <div class="card suite-toolbar">
+          <div class="suite-left">
+            <h2>🧬 Kiểm Thử 16 Nguyên Nhân Gốc (4 Nhóm · 25 Trường Hợp Chi Tiết)</h2>
+            <p class="muted">Mỗi thẻ có nút chọn <strong>Thời gian</strong> và <strong>4 Mức độ</strong> riêng, hoặc dùng thanh áp dụng hàng loạt để chạy tự động toàn bộ kịch bản.</p>
+          </div>
+          <div class="suite-controls">
+            <div class="override-control">
+              <label for="causes-global-dur">Thời gian chung (s):</label>
+              <input id="causes-global-dur" type="number" min="3" max="180" value="10" />
+            </div>
+            <div class="override-control">
+              <label for="causes-global-int">Mức độ chung:</label>
+              <select id="causes-global-int">
+                <option value="">-- Giữ riêng từng ca --</option>
+                <option value="low">🟢 Nhẹ (Low)</option>
+                <option value="medium">🟡 Vừa (Medium)</option>
+                <option value="high">🟠 Nặng (High)</option>
+                <option value="extreme">🔴 Cực Đại (Extreme)</option>
+              </select>
+            </div>
+            <button id="btn-apply-causes-global" class="btn btn-secondary">Áp Dụng Chung</button>
+            <button id="btn-run-group-causes" class="btn btn-primary">▶ Chạy Nhóm Đang Lọc</button>
+            <button id="btn-run-all-causes" class="btn btn-danger">⚡ Chạy Tất Cả 25 Ca</button>
+          </div>
+        </div>
+
+        <div class="filter-stats-row">
+          <div id="causes-group-filters" class="filter-pills">
+            <button class="filter-pill active" data-group="all">Tất Cả (25)</button>
+            <button class="filter-pill" data-group="group_1">Nhóm 1: Tài Nguyên &amp; Phần Cứng (7)</button>
+            <button class="filter-pill" data-group="group_2">Nhóm 2: Pod &amp; K8s (7)</button>
+            <button class="filter-pill" data-group="group_3">Nhóm 3: App &amp; Mạng (7)</button>
+            <button class="filter-pill" data-group="group_4">Nhóm 4: Tối Ưu &amp; Bảo Vệ (4)</button>
+          </div>
+          <div id="causes-suite-stats" class="suite-stats">
+            <span class="stat-tag">Tổng: <b id="causes-total">25</b></span>
+            <span class="stat-tag stat-pass">PASS: <b id="causes-pass">0</b></span>
+            <span class="stat-tag stat-fail">FAIL: <b id="causes-fail">0</b></span>
+          </div>
+        </div>
+
+        <div id="causes-container" class="cards-container"></div>
+      </section>
+
+      <!-- TAB 3: Full 22 Actions Test Page -->
+      <section id="tab-actions" class="tab-pane">
+        <div class="card suite-toolbar">
+          <div class="suite-left">
+            <h2>🧪 Trang Kiểm Thử Đầy Đủ Tất Cả Actions (11 K8s Self-Healing + 11 Chaos / Lifecycle)</h2>
+            <p class="muted">Thực thi đơn lẻ từng hành động với Thời gian &amp; 4 Mức độ tùy chọn, hoặc chạy tự động toàn bộ Suite 22 Actions.</p>
+          </div>
+          <div class="suite-controls">
+            <div class="override-control">
+              <label for="actions-global-dur">Thời gian chung (s):</label>
+              <input id="actions-global-dur" type="number" min="2" max="120" value="8" />
+            </div>
+            <div class="override-control">
+              <label for="actions-global-int">Mức độ chung:</label>
+              <select id="actions-global-int">
+                <option value="">-- Giữ riêng từng Action --</option>
+                <option value="low">🟢 Nhẹ (Low)</option>
+                <option value="medium">🟡 Vừa (Medium)</option>
+                <option value="high">🟠 Nặng (High)</option>
+                <option value="extreme">🔴 Cực Đại (Extreme)</option>
+              </select>
+            </div>
+            <button id="btn-apply-actions-global" class="btn btn-secondary">Áp Dụng Chung</button>
+            <button id="btn-run-section-actions" class="btn btn-primary">▶ Chạy Nhóm Đang Lọc</button>
+            <button id="btn-run-all-actions" class="btn btn-danger">⚡ Chạy Suite 22 Actions</button>
+          </div>
+        </div>
+
+        <div class="filter-stats-row">
+          <div id="actions-section-filters" class="filter-pills">
+            <button class="filter-pill active" data-section="all">Tất Cả (22)</button>
+            <button class="filter-pill" data-section="self_healing_k8s">A. 11 Hành Động Self-Healing K8s</button>
+            <button class="filter-pill" data-section="chaos_lifecycle">B. 11 Chaos / Vòng Đời &amp; Dọn Dẹp</button>
+          </div>
+          <div id="actions-suite-stats" class="suite-stats">
+            <span class="stat-tag">Tổng: <b id="actions-total">22</b></span>
+            <span class="stat-tag stat-pass">PASS: <b id="actions-pass">0</b></span>
+            <span class="stat-tag stat-fail">FAIL: <b id="actions-fail">0</b></span>
+          </div>
+        </div>
+
+        <div id="actions-container" class="cards-container"></div>
+      </section>
+
+      <!-- TAB 4: Live K8s Cluster & Rollout Inspector -->
+      <section id="tab-k8s" class="tab-pane">
+        <div class="card suite-toolbar">
+          <div class="suite-left">
+            <h2>☸️ K8s Cluster &amp; Rollout Inspector (Namespace: test-lab)</h2>
+            <p class="muted">Quan sát trạng thái Deployment, Pods, Nodes, NetworkPolicies và Kubernetes Events theo thời gian thực.</p>
+          </div>
+          <div class="suite-controls">
+            <label class="checkbox-label">
+              <input id="k8s-auto-refresh" type="checkbox" checked />
+              Tự động cập nhật (5s)
+            </label>
+            <button id="btn-k8s-refresh" class="btn btn-secondary">🔄 Làm Mới Ngay</button>
+            <button id="btn-k8s-rollback" class="btn btn-primary">⏪ Rollback Stable v1.0.0</button>
+            <button id="btn-k8s-cleanup" class="btn btn-danger">🧹 Dọn Artifacts Test</button>
+          </div>
+        </div>
+
+        <div id="k8s-offline-banner" class="alert-banner hidden">
+          ⚠️ <strong>Đang chạy ngoài cụm Kubernetes:</strong> API <code>/api/k8s/status</code> báo chưa có ServiceAccount token. Các thao tác K8s patch/pod/networkpolicy cần triển khai trong Minikube hoặc bấm HTTP chaos trực tiếp tới <code>testagent4-target-store</code>.
+        </div>
+
+        <div class="k8s-summary-grid">
+          <div class="card panel">
+            <h3>📦 Target Deployment</h3>
+            <div id="k8s-deployment-box" class="kv-list">Đang tải dữ liệu Deployment...</div>
+          </div>
+          <div class="card panel">
+            <h3>🛡️ Active NetworkPolicies</h3>
+            <div id="k8s-np-box" class="np-list">Đang tải...</div>
+          </div>
+        </div>
+
+        <div class="card panel mt-md">
+          <h3>🟢 Pods Đang Giám Sát</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Pod Name</th>
+                  <th>Phase</th>
+                  <th>Ready</th>
+                  <th>Restarts</th>
+                  <th>Node</th>
+                  <th>Pod IP</th>
+                  <th>Reason / Trạng Thái</th>
+                </tr>
+              </thead>
+              <tbody id="k8s-pods-tbody">
+                <tr><td colspan="7" class="muted">Đang tải...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card panel mt-md">
+          <h3>🖥️ Cluster Nodes Health</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Node Name</th>
+                  <th>Ready</th>
+                  <th>Unschedulable</th>
+                  <th>NetworkUnavailable</th>
+                  <th>MemoryPressure</th>
+                  <th>DiskPressure</th>
+                </tr>
+              </thead>
+              <tbody id="k8s-nodes-tbody">
+                <tr><td colspan="6" class="muted">Đang tải...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card panel mt-md">
+          <h3>📜 Kubernetes Events Gần Nhất</h3>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Thời Gian</th>
+                  <th>Loại</th>
+                  <th>Reason</th>
+                  <th>Đối Tượng</th>
+                  <th>Nội Dung</th>
+                </tr>
+              </thead>
+              <tbody id="k8s-events-tbody">
+                <tr><td colspan="5" class="muted">Đang tải...</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: Terminal Live Stream -->
+      <section id="tab-console" class="tab-pane">
+        <div class="card panel">
+          <div class="panel-header">
+            <h2>📟 Live HTTP Telemetry &amp; Suite Execution Terminal</h2>
+            <div class="terminal-actions">
+              <button id="btn-clear-terminal" class="btn btn-secondary">🧹 Xóa Log Terminal</button>
+            </div>
+          </div>
+          <div class="terminal-split">
+            <div>
+              <h3 class="term-subhead">🌐 Request Stream (Target Probes)</h3>
+              <div id="terminal-http-logs" class="terminal-box"></div>
+            </div>
+            <div>
+              <h3 class="term-subhead">🧪 Nhật Ký Kịch Bản &amp; Actions</h3>
+              <div id="terminal-suite-logs" class="terminal-box"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
