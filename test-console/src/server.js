@@ -167,9 +167,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '1A. Rò Rỉ Bộ Nhớ Heap Dần (RAM >= 90%)',
     icon: '🧠',
     expectedAction: 'RESTART_POD',
-    defaultDuration: 20,
+    defaultDuration: 75,
     defaultIntensity: 'medium',
-    description: 'Bơm mảng Buffer thật vào heap RAM qua /api/chaos/leak-memory theo thời gian và mức độ đã chọn.',
+    description: 'Bơm mảng Buffer có kiểm soát vào heap RAM (~80-93% cgroup limit, tránh OOMKill tức thì) để CapTone kịp phát hiện và RESTART_POD.',
   },
   {
     id: 'G1_MEM_OOM_REAL',
@@ -747,6 +747,9 @@ const ACTIONS_CATALOG = [
 // -------------------------------------------------------------
 let activeAttackInterval = null;
 let attackTickerInterval = null;
+const MAX_WORKER_INFLIGHT = 250;
+const recentCompletedTimestamps = [];
+const activeTasks = new Map();
 
 const attackStats = {
   isAttacking: false,
@@ -758,18 +761,90 @@ const attackStats = {
   durationSeconds: 20,
   elapsedSeconds: 0,
   remainingSeconds: 0,
+  progressPercent: 0,
+  lastStatusReason: 'IDLE',
+  startedAtMs: 0,
+  endsAtMs: 0,
+  inFlightRequests: 0,
   targetRps: 65,
   intensityLevel: 'medium',
   rampMode: 'gradual',
+  requestsAttempted: 0,
+  requestsDispatched: 0,
+  requestsDroppedLimit: 0,
   requestsSent: 0,
   success2xx: 0,
   errors5xx: 0,
   errors4xx: 0,
   networkErrors: 0,
+  timeoutErrors: 0,
+  requestsLost: 0,
   latencies: [],
   avgLatencyMs: 0,
   currentRps: 0,
+  actualRps: 0,
 };
+
+function startActiveTask(kind, id, label, durationSeconds, targetUrl, targetDeployment) {
+  const key = `${kind}:${id}:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 6)}`;
+  activeTasks.set(key, {
+    taskId: key,
+    kind,
+    id,
+    label,
+    durationSeconds,
+    targetUrl,
+    targetDeployment,
+    startedAtMs: Date.now(),
+  });
+  return key;
+}
+
+function finishActiveTask(key) {
+  if (key) activeTasks.delete(key);
+}
+
+function getActiveTasksSnapshot() {
+  const now = Date.now();
+  return Array.from(activeTasks.values()).map((t) => {
+    const dur = Math.max(1, t.durationSeconds || 1);
+    const elapsedSeconds = Math.min(dur, Math.max(0, Math.floor((now - t.startedAtMs) / 1000)));
+    const progressPercent = Math.min(99, Math.max(1, Math.round((elapsedSeconds / dur) * 100)));
+    return {
+      taskId: t.taskId,
+      kind: t.kind,
+      id: t.id,
+      label: t.label,
+      durationSeconds: dur,
+      elapsedSeconds,
+      remainingSeconds: Math.max(0, dur - elapsedSeconds),
+      progressPercent,
+      targetUrl: t.targetUrl,
+      targetDeployment: t.targetDeployment,
+    };
+  });
+}
+
+function recomputeDerivedStats() {
+  const now = Date.now();
+  while (recentCompletedTimestamps.length && now - recentCompletedTimestamps[0] > 5000) {
+    recentCompletedTimestamps.shift();
+  }
+  attackStats.requestsLost = attackStats.errors5xx + attackStats.networkErrors + attackStats.requestsDroppedLimit;
+  const dur = Math.max(1, attackStats.durationSeconds || 1);
+  attackStats.progressPercent = attackStats.lastStatusReason === 'COMPLETED'
+    ? 100
+    : Math.min(100, Math.max(0, Math.round((attackStats.elapsedSeconds / dur) * 100)));
+
+  if (attackStats.isAttacking && attackStats.startedAtMs) {
+    const windowSec = Math.min(5, Math.max(1, (now - attackStats.startedAtMs) / 1000));
+    attackStats.actualRps = Math.round((recentCompletedTimestamps.length / windowSec) * 10) / 10;
+  } else if (attackStats.elapsedSeconds > 0 && attackStats.requestsSent > 0) {
+    attackStats.actualRps = Math.round((attackStats.requestsSent / attackStats.elapsedSeconds) * 10) / 10;
+  } else {
+    attackStats.actualRps = 0;
+  }
+}
 
 const attackLogs = [];
 const attackHistory = [];
@@ -786,7 +861,11 @@ function logEvent(statusCode, latencyMs, endpoint, method = 'GET') {
   if (attackLogs.length > 80) attackLogs.pop();
 }
 
-async function sendProbe(targetBase, mode, intensityLevel = 'medium') {
+async function sendProbe(targetBase, mode, intensityLevel = 'medium', options = {}) {
+  const { trackWorkerStats = false, attackId = null, logToTerminal = trackWorkerStats } = options || {};
+  const isMatchingWorker = () =>
+    Boolean(trackWorkerStats && attackStats.isAttacking && (!attackId || attackStats.attackId === attackId));
+
   const start = Date.now();
   const cfg = INTENSITY_LEVELS[intensityLevel] || INTENSITY_LEVELS.medium;
   let pathUrl = '/api/products';
@@ -878,46 +957,137 @@ async function sendProbe(targetBase, mode, intensityLevel = 'medium') {
       signal: AbortSignal.timeout(7000),
     });
     const dur = Date.now() - start;
-    attackStats.requestsSent++;
-    attackStats.latencies.push(dur);
-    if (attackStats.latencies.length > 100) attackStats.latencies.shift();
-    attackStats.avgLatencyMs = Math.round(attackStats.latencies.reduce((a, b) => a + b, 0) / attackStats.latencies.length);
-    if (res.status >= 200 && res.status < 400) attackStats.success2xx++;
-    else if (res.status >= 500) attackStats.errors5xx++;
-    else attackStats.errors4xx++;
-    logEvent(res.status, dur, pathUrl, method);
+    if (isMatchingWorker()) {
+      recentCompletedTimestamps.push(Date.now());
+      attackStats.requestsSent++;
+      attackStats.latencies.push(dur);
+      if (attackStats.latencies.length > 100) attackStats.latencies.shift();
+      attackStats.avgLatencyMs = Math.round(attackStats.latencies.reduce((a, b) => a + b, 0) / attackStats.latencies.length);
+      if (res.status >= 200 && res.status < 400) attackStats.success2xx++;
+      else if (res.status >= 500) attackStats.errors5xx++;
+      else attackStats.errors4xx++;
+      recomputeDerivedStats();
+      if (logToTerminal) logEvent(res.status, dur, pathUrl, method);
+    }
     return { status: res.status, duration: dur, endpoint: pathUrl };
   } catch (err) {
     const dur = Date.now() - start;
-    attackStats.requestsSent++;
-    attackStats.networkErrors++;
-    logEvent(0, dur, `${pathUrl} (${err.name})`, method);
+    if (isMatchingWorker()) {
+      recentCompletedTimestamps.push(Date.now());
+      attackStats.requestsSent++;
+      attackStats.networkErrors++;
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        attackStats.timeoutErrors++;
+      }
+      recomputeDerivedStats();
+      if (logToTerminal) logEvent(0, dur, `${pathUrl} (${err.name})`, method);
+    }
     return { status: 0, error: err.message, duration: dur, endpoint: pathUrl };
   }
 }
 
+function syncAttackClock() {
+  if (!attackStats.isAttacking || !attackStats.startedAtMs) {
+    recomputeDerivedStats();
+    return false;
+  }
+  const now = Date.now();
+  const elapsed = Math.min(
+    attackStats.durationSeconds,
+    Math.max(0, Math.floor((now - attackStats.startedAtMs) / 1000))
+  );
+  attackStats.elapsedSeconds = elapsed;
+  attackStats.remainingSeconds = Math.max(0, attackStats.durationSeconds - elapsed);
+  recomputeDerivedStats();
+  if (now >= attackStats.endsAtMs) {
+    stopAttack('COMPLETED');
+    return false;
+  }
+  return true;
+}
+
 function startWorker() {
   if (activeAttackInterval) clearInterval(activeAttackInterval);
+  if (attackTickerInterval) clearInterval(attackTickerInterval);
+
+  const runId = attackStats.attackId;
+  let dispatchRemainder = 0;
+  let workerInFlight = 0;
+
+  attackTickerInterval = setInterval(() => {
+    syncAttackClock();
+  }, 250);
+
   activeAttackInterval = setInterval(() => {
-    if (!attackStats.isAttacking) return;
-    const elapsed = attackStats.elapsedSeconds;
+    if (!syncAttackClock()) return;
+    const elapsedSec = Math.max(0, (Date.now() - attackStats.startedAtMs) / 1000);
     const dur = Math.max(attackStats.durationSeconds, 1);
     let factor = 1.0;
-    if (attackStats.rampMode === 'fast') factor = Math.min(1.0, Math.max(0.2, elapsed / 10.0));
-    else if (attackStats.rampMode === 'gradual') factor = Math.min(1.0, Math.max(0.15, elapsed / dur));
-    else if (attackStats.rampMode === 'wave') factor = 0.3 + 0.7 * Math.abs(Math.sin((elapsed * Math.PI) / 10.0));
+    if (attackStats.rampMode === 'fast') factor = Math.min(1.0, Math.max(0.2, elapsedSec / 10.0));
+    else if (attackStats.rampMode === 'gradual') factor = Math.min(1.0, Math.max(0.15, elapsedSec / dur));
+    else if (attackStats.rampMode === 'wave') factor = 0.3 + 0.7 * Math.abs(Math.sin((elapsedSec * Math.PI) / 10.0));
 
     const currentRps = Math.max(2, Math.round(attackStats.targetRps * factor));
     attackStats.currentRps = currentRps;
-    const batch = Math.ceil(currentRps / 4);
+    attackStats.inFlightRequests = workerInFlight;
+
+    dispatchRemainder += currentRps / 4;
+    const desiredBatch = Math.floor(dispatchRemainder);
+    dispatchRemainder -= desiredBatch;
+
+    const availableSlots = Math.max(0, MAX_WORKER_INFLIGHT - workerInFlight);
+    const batch = Math.min(desiredBatch, availableSlots);
+    const skipped = Math.max(0, desiredBatch - batch);
+
+    attackStats.requestsAttempted += desiredBatch;
+    attackStats.requestsDispatched += batch;
+    if (skipped > 0) {
+      attackStats.requestsDroppedLimit += skipped;
+    }
+    recomputeDerivedStats();
+
     for (let i = 0; i < batch; i++) {
-      sendProbe(attackStats.targetUrl, attackStats.attackType, attackStats.intensityLevel);
+      workerInFlight++;
+      sendProbe(attackStats.targetUrl, attackStats.attackType, attackStats.intensityLevel, {
+        trackWorkerStats: true,
+        attackId: runId,
+        logToTerminal: true,
+      }).finally(() => {
+        workerInFlight = Math.max(0, workerInFlight - 1);
+        if (attackStats.attackId === runId) {
+          attackStats.inFlightRequests = workerInFlight;
+        }
+      });
     }
   }, 250);
 }
 
 function stopAttack(reason = 'STOPPED') {
+  if (activeAttackInterval) {
+    clearInterval(activeAttackInterval);
+    activeAttackInterval = null;
+  }
+  if (attackTickerInterval) {
+    clearInterval(attackTickerInterval);
+    attackTickerInterval = null;
+  }
   if (!attackStats.isAttacking) return;
+
+  const actualRunSeconds =
+    reason === 'COMPLETED'
+      ? attackStats.durationSeconds
+      : attackStats.startedAtMs
+        ? Math.min(attackStats.durationSeconds, Math.max(0, Math.round((Date.now() - attackStats.startedAtMs) / 1000)))
+        : attackStats.elapsedSeconds;
+
+  attackStats.elapsedSeconds = actualRunSeconds;
+  attackStats.remainingSeconds = reason === 'COMPLETED' ? 0 : Math.max(0, attackStats.durationSeconds - actualRunSeconds);
+  attackStats.lastStatusReason = reason;
+  attackStats.isAttacking = false;
+  attackStats.currentRps = 0;
+  attackStats.inFlightRequests = 0;
+  recomputeDerivedStats();
+
   attackHistory.unshift({
     attackId: attackStats.attackId,
     attackName: attackStats.attackName,
@@ -925,32 +1095,23 @@ function stopAttack(reason = 'STOPPED') {
     targetUrl: attackStats.targetUrl,
     intensityLevel: attackStats.intensityLevel,
     durationSeconds: attackStats.durationSeconds,
-    actualRunSeconds: attackStats.elapsedSeconds,
+    actualRunSeconds,
+    requestsAttempted: attackStats.requestsAttempted,
+    requestsDispatched: attackStats.requestsDispatched,
+    requestsDroppedLimit: attackStats.requestsDroppedLimit,
     totalRequests: attackStats.requestsSent,
     success2xx: attackStats.success2xx,
     errors5xx: attackStats.errors5xx,
     errors4xx: attackStats.errors4xx,
     networkErrors: attackStats.networkErrors,
+    timeoutErrors: attackStats.timeoutErrors,
+    requestsLost: attackStats.requestsLost,
     avgLatencyMs: attackStats.avgLatencyMs,
     reason,
     endedAt: new Date().toISOString(),
   });
   if (attackHistory.length > 60) attackHistory.pop();
-
-  attackStats.isAttacking = false;
-  attackStats.currentRps = 0;
-  if (activeAttackInterval) {
-    clearInterval(activeAttackInterval);
-    activeAttackInterval = null;
-  }
 }
-
-setInterval(() => {
-  if (!attackStats.isAttacking) return;
-  attackStats.elapsedSeconds += 1;
-  attackStats.remainingSeconds = Math.max(0, attackStats.durationSeconds - attackStats.elapsedSeconds);
-  if (attackStats.elapsedSeconds >= attackStats.durationSeconds) stopAttack('COMPLETED');
-}, 1000);
 
 // -------------------------------------------------------------
 // Timed HTTP Traffic Loop Helper for Suite & Scenarios
@@ -996,6 +1157,204 @@ async function runTimedTrafficLoop(targetUrl, mode, intensity, durationSeconds) 
     error5xxRate: sent ? Math.round((e5xx / sent) * 100) : 0,
     actualRps: Math.round((sent / dur) * 10) / 10,
     avgLatencyMs,
+  };
+}
+
+function parseK8sMemToMb(rawMem, fallbackMb = 512) {
+  if (!rawMem) return fallbackMb;
+  const s = String(rawMem).trim();
+  const m = s.match(/^(\d+(?:\.\d+)?)\s*(Ki|Mi|Gi|Ti|K|M|G|T)?$/i);
+  if (!m) return fallbackMb;
+  const val = parseFloat(m[1]);
+  const unit = (m[2] || '').toLowerCase();
+  if (unit === 'gi' || unit === 'g') return Math.round(val * 1024);
+  if (unit === 'mi' || unit === 'm' || unit === '') return Math.round(val);
+  if (unit === 'ki' || unit === 'k') return Math.max(64, Math.round(val / 1024));
+  return fallbackMb;
+}
+
+async function getTargetMemoryProfile(baseUrl, depName) {
+  const defaultLimitMb = depName === 'ecommerce-store-app' ? 512 : 768;
+  const profile = { limitMb: defaultLimitMb, podTargets: [{ name: depName, url: baseUrl }], initialRestarts: 0 };
+  if (!k8sToken) return profile;
+
+  try {
+    const [depRes, podsRes] = await Promise.all([
+      callK8sApi('GET', `/apis/apps/v1/namespaces/${TARGET_NAMESPACE}/deployments/${depName}`).catch(() => null),
+      callK8sApi('GET', `/api/v1/namespaces/${TARGET_NAMESPACE}/pods?labelSelector=app=${depName}`).catch(() => null),
+    ]);
+    const rawLim = depRes?.data?.spec?.template?.spec?.containers?.[0]?.resources?.limits?.memory;
+    if (rawLim) profile.limitMb = parseK8sMemToMb(rawLim, defaultLimitMb);
+
+    const runningPods = (podsRes?.data?.items || []).filter(
+      (p) => !p.metadata?.deletionTimestamp && p.status?.phase === 'Running' && p.status?.podIP
+    );
+    if (runningPods.length > 0) {
+      profile.podTargets = runningPods.map((p) => ({
+        name: p.metadata.name,
+        url: `http://${p.status.podIP}:8080`,
+      }));
+      profile.initialRestarts = runningPods.reduce(
+        (acc, p) => acc + (p.status?.containerStatuses?.[0]?.restartCount || 0),
+        0
+      );
+    }
+  } catch {}
+  return profile;
+}
+
+/**
+ * Controlled heap memory leak loop for G1_MEM_LEAK.
+ * Ramps memory cleanly up to targetRatio (below Kernel cgroup OOM ceiling) and holds steady
+ * so CapTone telemetry & Rule/AI pipelines can detect RAM >= 90% and issue RESTART_POD.
+ */
+async function runControlledMemoryLeakLoop(targetUrl, depName, intensity, durationSeconds, onProgress = null) {
+  const RATIO_BY_INTENSITY = { low: 0.78, medium: 0.86, high: 0.90, extreme: 0.93 };
+  const CHUNK_BY_INTENSITY = { low: 10, medium: 16, high: 20, extreme: 24 };
+  const ratio = RATIO_BY_INTENSITY[intensity] ?? 0.86;
+  const maxChunkMb = CHUNK_BY_INTENSITY[intensity] ?? 16;
+  const dur = Math.min(Math.max(parseInt(durationSeconds, 10) || 75, 3), 180);
+
+  const profile = await getTargetMemoryProfile(targetUrl, depName);
+  const targetLeakedMb = Math.max(96, Math.round(profile.limitMb * ratio) - 45);
+  const podStates = profile.podTargets.map((t) => ({
+    name: t.name,
+    url: t.url,
+    leakedMb: 0,
+    rssMb: 0,
+    peakLeakedMb: 0,
+    wasReplaced: false,
+  }));
+
+  const start = Date.now();
+  const end = start + dur * 1000;
+  let sent = 0;
+  let s2xx = 0;
+  let e5xx = 0;
+  let netErr = 0;
+  const lats = [];
+  let restartsObserved = 0;
+  let k8sRestartDetected = false;
+  let lastK8sCheckMs = 0;
+
+  while (Date.now() < end) {
+    const tickStart = Date.now();
+    const elapsedSeconds = Math.min(dur, Math.floor((tickStart - start) / 1000));
+
+    await Promise.all(
+      podStates.map(async (ps) => {
+        const reqStart = Date.now();
+        try {
+          // Inspect live pod leakedMb first if needed, or step cautiously below ceiling
+          if (ps.leakedMb < targetLeakedMb) {
+            const remainingToCap = Math.max(1, targetLeakedMb - ps.leakedMb);
+            const stepMb = Math.min(maxChunkMb, remainingToCap);
+            const r = await fetch(`${ps.url}/api/chaos/leak-memory`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'User-Agent': 'TestAgent4-Console/4.0' },
+              body: JSON.stringify({ sizeMb: stepMb }),
+              signal: AbortSignal.timeout(5000),
+            });
+            const reqDur = Date.now() - reqStart;
+            sent++;
+            lats.push(reqDur);
+            if (r.ok) {
+              s2xx++;
+              const d = await r.json().catch(() => ({}));
+              const totalLeaked = Number(d.totalLeakedMb ?? ps.leakedMb + stepMb);
+              if (ps.peakLeakedMb >= 100 && totalLeaked < ps.peakLeakedMb * 0.4) {
+                ps.wasReplaced = true;
+                k8sRestartDetected = true;
+              }
+              ps.leakedMb = totalLeaked;
+              ps.peakLeakedMb = Math.max(ps.peakLeakedMb, totalLeaked);
+            } else {
+              e5xx++;
+            }
+          } else {
+            // Ceiling reached: keep lightweight telemetry probe alive without crossing 100% OOMKill
+            const r = await fetch(`${ps.url}/api/metrics`, {
+              method: 'GET',
+              headers: { 'User-Agent': 'TestAgent4-Console/4.0' },
+              signal: AbortSignal.timeout(4000),
+            });
+            const reqDur = Date.now() - reqStart;
+            sent++;
+            lats.push(reqDur);
+            if (r.ok) {
+              s2xx++;
+              const d = await r.json().catch(() => ({}));
+              const m = d.metrics || {};
+              const liveLeaked = Number(m.leakedMemoryMb ?? ps.leakedMb);
+              ps.rssMb = Number(m.memoryMb ?? ps.rssMb);
+              if (ps.peakLeakedMb >= 100 && liveLeaked < ps.peakLeakedMb * 0.4) {
+                ps.wasReplaced = true;
+                k8sRestartDetected = true;
+              }
+              ps.leakedMb = liveLeaked;
+            } else {
+              e5xx++;
+            }
+          }
+        } catch {
+          sent++;
+          netErr++;
+          if (ps.peakLeakedMb >= 100) k8sRestartDetected = true;
+        }
+      })
+    );
+
+    if (k8sToken && tickStart - lastK8sCheckMs >= 3000) {
+      lastK8sCheckMs = tickStart;
+      try {
+        const podsRes = await callK8sApi('GET', `/api/v1/namespaces/${TARGET_NAMESPACE}/pods?labelSelector=app=${depName}`);
+        const pods = podsRes?.data?.items || [];
+        const currentRestarts = pods.reduce((acc, p) => acc + (p.status?.containerStatuses?.[0]?.restartCount || 0), 0);
+        const podNames = new Set(pods.map((p) => p.metadata?.name));
+        const podReplaced = podStates.some((ps) => ps.name !== depName && !podNames.has(ps.name));
+        if (currentRestarts > profile.initialRestarts || podReplaced) {
+          restartsObserved = Math.max(1, currentRestarts - profile.initialRestarts);
+          k8sRestartDetected = true;
+        }
+      } catch {}
+    }
+
+    const maxPeak = Math.max(...podStates.map((p) => p.peakLeakedMb), 0);
+    const curMax = Math.max(...podStates.map((p) => p.leakedMb), 0);
+    if (onProgress) {
+      onProgress({
+        elapsedSeconds,
+        liveNote: k8sRestartDetected
+          ? `Đã giữ RAM ~${curMax}/${profile.limitMb}Mi — phát hiện Pod khởi động lại (${restartsObserved} restart)!`
+          : `Đang giữ Heap ~${curMax}/${targetLeakedMb}Mi (limit ${profile.limitMb}Mi) [${elapsedSeconds}s/${dur}s]...`,
+      });
+    }
+
+    if (k8sRestartDetected) break;
+    const stillRamping = podStates.some((p) => p.leakedMb < targetLeakedMb);
+    const sleepMs = Math.min(stillRamping ? 500 : 1000, Math.max(50, end - Date.now()));
+    if (sleepMs > 0 && Date.now() < end) {
+      await new Promise((r) => setTimeout(r, sleepMs));
+    }
+  }
+
+  const peakLeakedMb = Math.max(...podStates.map((p) => p.peakLeakedMb), 0);
+  const avgLatencyMs = lats.length ? Math.round(lats.reduce((a, b) => a + b, 0) / lats.length) : 0;
+  return {
+    requestsSent: sent,
+    success2xx: s2xx,
+    errors5xx: e5xx,
+    errors4xx: 0,
+    networkErrors: netErr,
+    error5xxRate: sent ? Math.round((e5xx / sent) * 100) : 0,
+    actualRps: Math.round((sent / Math.max(1, (Date.now() - start) / 1000)) * 10) / 10,
+    avgLatencyMs,
+    limitMb: profile.limitMb,
+    targetLeakedMb,
+    peakLeakedMb,
+    podCount: podStates.length,
+    k8sRestartDetected,
+    restartsObserved,
   };
 }
 
@@ -1068,7 +1427,14 @@ app.get('/health', (req, res) => {
 });
 
 app.get('/api/attack/status', (req, res) => {
-  res.status(200).json({ success: true, stats: attackStats, recentLogs: attackLogs.slice(0, 40), historyCount: attackHistory.length });
+  syncAttackClock();
+  res.status(200).json({
+    success: true,
+    stats: attackStats,
+    activeTasks: getActiveTasksSnapshot(),
+    recentLogs: attackLogs.slice(0, 40),
+    historyCount: attackHistory.length,
+  });
 });
 
 app.post('/api/attack/start', (req, res) => {
@@ -1082,8 +1448,10 @@ app.post('/api/attack/start', (req, res) => {
 
   if (attackStats.isAttacking) stopAttack('REPLACED');
 
+  const now = Date.now();
+  recentCompletedTimestamps.length = 0;
   attackStats.isAttacking = true;
-  attackStats.attackId = `atk4-${Date.now().toString(36)}`;
+  attackStats.attackId = `atk4-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   attackStats.attackName = b.attackName || `${b.attackType || 'HTTP_FLOOD'} (${cfg.name})`;
   attackStats.targetUrl = targetUrl;
   attackStats.targetDeployment = depName;
@@ -1091,16 +1459,28 @@ app.post('/api/attack/start', (req, res) => {
   attackStats.durationSeconds = durationSeconds;
   attackStats.elapsedSeconds = 0;
   attackStats.remainingSeconds = durationSeconds;
+  attackStats.progressPercent = 0;
+  attackStats.lastStatusReason = 'RUNNING';
+  attackStats.startedAtMs = now;
+  attackStats.endsAtMs = now + durationSeconds * 1000;
+  attackStats.inFlightRequests = 0;
   attackStats.targetRps = targetRps;
   attackStats.intensityLevel = intensity;
   attackStats.rampMode = b.rampMode || 'gradual';
+  attackStats.requestsAttempted = 0;
+  attackStats.requestsDispatched = 0;
+  attackStats.requestsDroppedLimit = 0;
   attackStats.requestsSent = 0;
   attackStats.success2xx = 0;
   attackStats.errors5xx = 0;
   attackStats.errors4xx = 0;
   attackStats.networkErrors = 0;
+  attackStats.timeoutErrors = 0;
+  attackStats.requestsLost = 0;
   attackStats.latencies = [];
   attackStats.avgLatencyMs = 0;
+  attackStats.currentRps = 0;
+  attackStats.actualRps = 0;
 
   startWorker();
   res.status(200).json({ success: true, stats: attackStats });
@@ -1118,25 +1498,50 @@ app.post('/api/attack/probe', async (req, res) => {
 });
 
 app.post('/api/attack/clean-all', async (req, res) => {
-  stopAttack('MANUAL_CLEAN');
+  const preserveWorker = Boolean(req.body?.preserveWorker);
   const targetUrl = req.body?.targetUrl || attackStats.targetUrl || DEFAULT_TARGET_URL;
   const depName = resolveDeploymentName(targetUrl, req.body?.targetDeployment);
-  attackStats.requestsSent = 0;
-  attackStats.success2xx = 0;
-  attackStats.errors5xx = 0;
-  attackStats.errors4xx = 0;
-  attackStats.networkErrors = 0;
-  attackStats.avgLatencyMs = 0;
-  attackHistory.length = 0;
+  if (!preserveWorker) {
+    stopAttack('MANUAL_CLEAN');
+    recentCompletedTimestamps.length = 0;
+    attackStats.elapsedSeconds = 0;
+    attackStats.remainingSeconds = 0;
+    attackStats.progressPercent = 0;
+    attackStats.lastStatusReason = 'IDLE';
+    attackStats.startedAtMs = 0;
+    attackStats.endsAtMs = 0;
+    attackStats.inFlightRequests = 0;
+    attackStats.requestsAttempted = 0;
+    attackStats.requestsDispatched = 0;
+    attackStats.requestsDroppedLimit = 0;
+    attackStats.requestsSent = 0;
+    attackStats.success2xx = 0;
+    attackStats.errors5xx = 0;
+    attackStats.errors4xx = 0;
+    attackStats.networkErrors = 0;
+    attackStats.timeoutErrors = 0;
+    attackStats.requestsLost = 0;
+    attackStats.latencies = [];
+    attackStats.avgLatencyMs = 0;
+    attackStats.actualRps = 0;
+    attackHistory.length = 0;
+    attackLogs.length = 0;
+  }
   const notes = await cleanupTestArtifacts(targetUrl, depName);
-  res.status(200).json({ success: true, message: 'Cleaned target faults, pending test pods, and policies!', notes, stats: attackStats });
+  res.status(200).json({
+    success: true,
+    preservedWorker: preserveWorker && attackStats.isAttacking,
+    message: 'Cleaned target faults, pending test pods, and policies!',
+    notes,
+    stats: attackStats,
+  });
 });
 
 app.get('/api/attack/export', (req, res) => {
   if (req.query.format === 'csv') {
-    const header = 'attackId,attackName,attackType,intensityLevel,durationSeconds,totalRequests,success2xx,errors5xx,avgLatencyMs,endedAt';
+    const header = 'attackId,attackName,attackType,intensityLevel,durationSeconds,requestsAttempted,requestsDispatched,totalRequests,success2xx,errors5xx,networkErrors,timeoutErrors,requestsDroppedLimit,requestsLost,avgLatencyMs,reason,endedAt';
     const rows = attackHistory.map((h) =>
-      [h.attackId, `"${(h.attackName || '').replace(/"/g, '""')}"`, h.attackType, h.intensityLevel, h.durationSeconds, h.totalRequests, h.success2xx, h.errors5xx, h.avgLatencyMs, `"${h.endedAt}"`].join(',')
+      [h.attackId, `"${(h.attackName || '').replace(/"/g, '""')}"`, h.attackType, h.intensityLevel, h.durationSeconds, h.requestsAttempted ?? h.totalRequests, h.requestsDispatched ?? h.totalRequests, h.totalRequests, h.success2xx, h.errors5xx, h.networkErrors ?? 0, h.timeoutErrors ?? 0, h.requestsDroppedLimit ?? 0, h.requestsLost ?? (h.errors5xx + (h.networkErrors || 0)), h.avgLatencyMs, h.reason || '', `"${h.endedAt}"`].join(',')
     );
     res.setHeader('Content-Type', 'text/csv');
     res.setHeader('Content-Disposition', 'attachment; filename="testagent4-report.csv"');
@@ -1161,24 +1566,44 @@ app.get('/api/catalog', (req, res) => {
   });
 });
 
-app.post('/api/scenarios/run', async (req, res) => {
-  const { scenarioId, durationSeconds = 15, intensityLevel = 'medium', targetUrl = DEFAULT_TARGET_URL, targetDeployment } = req.body || {};
-  const sc = ROOT_CAUSE_SCENARIOS.find((s) => s.id === scenarioId);
-  if (!sc) return res.status(404).json({ success: false, error: `Scenario '${scenarioId}' not found` });
+const scenarioJobs = new Map();
 
-  const intensity = INTENSITY_LEVELS[intensityLevel] ? intensityLevel : 'medium';
+function pruneScenarioJobs() {
+  if (scenarioJobs.size <= 50) return;
+  const oldestKeys = Array.from(scenarioJobs.keys()).slice(0, scenarioJobs.size - 50);
+  for (const k of oldestKeys) scenarioJobs.delete(k);
+}
+
+app.get('/api/scenarios/jobs/:jobId', (req, res) => {
+  const job = scenarioJobs.get(req.params.jobId);
+  if (!job) return res.status(404).json({ success: false, error: 'Scenario job not found' });
+  const elapsedSeconds =
+    job.status === 'RUNNING'
+      ? Math.min(job.durationSeconds, Math.max(0, Math.floor((Date.now() - job.startedAtMs) / 1000)))
+      : job.durationSeconds;
+  return res.status(200).json({
+    success: true,
+    job: { ...job, elapsedSeconds },
+  });
+});
+
+async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onProgress = null }) {
   const cfg = INTENSITY_LEVELS[intensity];
-  const dur = Math.min(Math.max(parseInt(durationSeconds, 10) || sc.defaultDuration, 3), 180);
-  const depName = resolveDeploymentName(targetUrl, targetDeployment);
   const containerName = depName === 'ecommerce-store-app' ? 'store-server' : 'target-server';
   const imageName = depName === 'ecommerce-store-app' ? 'selfheal-ecommerce-store:1.0.0' : 'testagent4-target-store:1.0.0';
   const base = targetUrl.replace(/\/+$/, '');
 
+  const taskKey = startActiveTask('SCENARIO', sc.id, `${sc.id} (${cfg.name})`, dur, targetUrl, depName);
   try {
     let summary = '';
     let metrics = {};
 
-    if (sc.id === 'G1_STORAGE_DISK_90') {
+    if (sc.id === 'G1_MEM_LEAK') {
+      metrics = await runControlledMemoryLeakLoop(base, depName, intensity, dur, onProgress);
+      summary = metrics.k8sRestartDetected
+        ? `Đã bơm Heap có kiểm soát lên ~${metrics.peakLeakedMb}/${metrics.limitMb}Mi và phát hiện Pod khởi động lại (${metrics.restartsObserved} restart) sau ${metrics.requestsSent} lượt kiểm tra!`
+        : `Đã bơm & giữ Heap ổn định ở ~${metrics.peakLeakedMb}/${metrics.limitMb}Mi (${metrics.targetLeakedMb}Mi mục tiêu) trong ${dur}s qua ${metrics.requestsSent} lượt kiểm tra (0 Kernel OOMKill).`;
+    } else if (sc.id === 'G1_STORAGE_DISK_90') {
       const r = await fetch(`${base}/api/chaos/fill-disk`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1309,19 +1734,90 @@ app.post('/api/scenarios/run', async (req, res) => {
       summary = `Hoàn tất [${cfg.name}] trong ${dur}s: ${metrics.requestsSent} reqs (${metrics.actualRps} RPS), ${metrics.errors5xx} lỗi 5xx (${metrics.error5xxRate}%), TB ${metrics.avgLatencyMs}ms.`;
     }
 
+    return { status: 'PASS', summary, metrics };
+  } finally {
+    finishActiveTask(taskKey);
+  }
+}
+
+app.post('/api/scenarios/run', async (req, res) => {
+  const {
+    scenarioId,
+    durationSeconds = 15,
+    intensityLevel = 'medium',
+    targetUrl = DEFAULT_TARGET_URL,
+    targetDeployment,
+    asyncMode = false,
+  } = req.body || {};
+  const sc = ROOT_CAUSE_SCENARIOS.find((s) => s.id === scenarioId);
+  if (!sc) return res.status(404).json({ success: false, error: `Scenario '${scenarioId}' not found` });
+
+  const intensity = INTENSITY_LEVELS[intensityLevel] ? intensityLevel : 'medium';
+  const dur = Math.min(Math.max(parseInt(durationSeconds, 10) || sc.defaultDuration, 3), 180);
+  const depName = resolveDeploymentName(targetUrl, targetDeployment);
+
+  if (asyncMode) {
+    const jobId = `job-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const job = {
+      jobId,
+      scenarioId: sc.id,
+      causeCode: sc.causeCode,
+      durationSeconds: dur,
+      intensityLevel: intensity,
+      status: 'RUNNING',
+      startedAtMs: Date.now(),
+      elapsedSeconds: 0,
+      liveNote: `Đang khởi chạy ${sc.id} (${dur}s, mức ${intensity})...`,
+      result: null,
+      error: null,
+    };
+    scenarioJobs.set(jobId, job);
+    pruneScenarioJobs();
+
+    executeScenarioCore({
+      sc,
+      intensity,
+      dur,
+      targetUrl,
+      depName,
+      onProgress: (patch) => Object.assign(job, patch),
+    })
+      .then((result) => {
+        job.status = 'PASS';
+        job.result = result;
+        job.liveNote = result.summary;
+      })
+      .catch((err) => {
+        job.status = 'FAIL';
+        job.error = err.message;
+        job.result = { status: 'FAIL', summary: `Lỗi: ${err.message}` };
+      });
+
+    return res.status(202).json({
+      success: true,
+      async: true,
+      jobId,
+      scenarioId: sc.id,
+      causeCode: sc.causeCode,
+      durationSeconds: dur,
+      intensityLevel: intensity,
+    });
+  }
+
+  try {
+    const result = await executeScenarioCore({ sc, intensity, dur, targetUrl, depName });
     return res.status(200).json({
       success: true,
       scenarioId: sc.id,
       causeCode: sc.causeCode,
       durationSeconds: dur,
       intensityLevel: intensity,
-      result: { status: 'PASS', summary, metrics },
+      result,
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
   }
 });
-
 app.post('/api/actions/run', async (req, res) => {
   const { action, durationSeconds = 10, intensityLevel = 'medium', targetUrl = DEFAULT_TARGET_URL, targetDeployment } = req.body || {};
   const act = ACTIONS_CATALOG.find((a) => a.id === action || a.id.toLowerCase() === String(action || '').toLowerCase());
@@ -1335,6 +1831,7 @@ app.post('/api/actions/run', async (req, res) => {
   const imageName = depName === 'ecommerce-store-app' ? 'selfheal-ecommerce-store:1.0.0' : 'testagent4-target-store:1.0.0';
   const base = targetUrl.replace(/\/+$/, '');
 
+  const taskKey = startActiveTask('ACTION', act.id, `${act.id} (${cfg.name})`, dur, targetUrl, depName);
   try {
     let summary = '';
     let metrics = {};
@@ -1503,6 +2000,8 @@ app.post('/api/actions/run', async (req, res) => {
     });
   } catch (err) {
     return res.status(500).json({ success: false, error: err.message });
+  } finally {
+    finishActiveTask(taskKey);
   }
 });
 
@@ -1525,7 +2024,7 @@ app.get('/api/k8s/status', async (req, res) => {
     const pods = (podsRes.data?.items || [])
       .filter((p) => {
         const n = p.metadata?.name || '';
-        return n.startsWith(depName) || n.startsWith('testagent4-pending-test') || n.startsWith('ecommerce-store-app');
+        return n.startsWith(`${depName}-`) || (depName === 'testagent4-store-app' && n.startsWith('testagent4-pending-test'));
       })
       .map((p) => {
         const cs = p.status?.containerStatuses?.[0] || {};

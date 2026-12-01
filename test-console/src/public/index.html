@@ -64,14 +64,16 @@
     <!-- Live KPI Telemetry Bar -->
     <section class="kpi-grid">
       <div class="kpi-card">
-        <span class="kpi-label">Tổng Requests Đã Bắn</span>
+        <span class="kpi-label">Tổng Requests Hoàn Tất</span>
         <strong id="kpi-sent" class="kpi-value">0</strong>
         <span id="kpi-attack-name" class="kpi-sub">Hệ thống đang chờ lệnh</span>
+        <span id="kpi-sent-detail" class="kpi-sub kpi-sub-dim">Đã phát: 0 · In-flight: 0</span>
       </div>
       <div class="kpi-card">
         <span class="kpi-label">Tốc Độ / Tiến Độ</span>
         <strong id="kpi-rps" class="kpi-value">0 RPS</strong>
-        <span id="kpi-timer" class="kpi-sub">0s / 0s</span>
+        <span id="kpi-timer" class="kpi-sub">0s / 0s (0%)</span>
+        <span id="kpi-actual-rps" class="kpi-sub kpi-sub-dim">Thực đạt: 0 RPS</span>
       </div>
       <div class="kpi-card kpi-good">
         <span class="kpi-label">HTTP 2xx Thành Công</span>
@@ -81,12 +83,41 @@
       <div class="kpi-card kpi-danger">
         <span class="kpi-label">Lỗi HTTP 5xx</span>
         <strong id="kpi-5xx" class="kpi-value">0</strong>
-        <span id="kpi-5xx-rate" class="kpi-sub">Tỷ lệ: 0%</span>
+        <span id="kpi-5xx-rate" class="kpi-sub">Tỷ lệ: 0.0%</span>
+      </div>
+      <div class="kpi-card kpi-lost">
+        <span class="kpi-label">Số Lượng RQ Mất</span>
+        <strong id="kpi-lost" class="kpi-value">0</strong>
+        <span id="kpi-lost-rate" class="kpi-sub">Tỷ lệ mất: 0.0%</span>
+        <span id="kpi-lost-breakdown" class="kpi-sub kpi-sub-dim">Drop: 0 · 5xx: 0 · Nghẽn: 0</span>
       </div>
       <div class="kpi-card kpi-info">
         <span class="kpi-label">Độ Trễ Trung Bình</span>
         <strong id="kpi-latency" class="kpi-value">0 ms</strong>
-        <span id="kpi-net-err" class="kpi-sub">Network Drop: 0</span>
+        <span id="kpi-net-err" class="kpi-sub">Network Drop: 0 · Timeout: 0</span>
+      </div>
+    </section>
+
+    <!-- Live Running Process & Progress Monitor -->
+    <section id="process-monitor" class="card process-monitor is-idle">
+      <div class="proc-header">
+        <div class="proc-title-group">
+          <span id="proc-status-badge" class="proc-status-badge is-idle">● ĐANG CHỜ LỆNH</span>
+          <strong id="proc-title" class="proc-title">Chưa có tiến trình tải nào đang chạy</strong>
+          <span id="proc-meta" class="proc-meta">Chọn kịch bản bên dưới rồi nhấn Bắt đầu để theo dõi tiến trình trực tiếp</span>
+        </div>
+        <div class="proc-right">
+          <span id="proc-time-label" class="proc-time-label">0s / 0s</span>
+          <strong id="proc-pct-label" class="proc-pct-label">0%</strong>
+          <button id="btn-stop-proc" type="button" class="btn btn-warning btn-xs hidden" title="Dừng tiến trình Worker đang chạy">⏹ Dừng</button>
+        </div>
+      </div>
+      <div class="proc-progress-track">
+        <div id="proc-bar-fill" class="proc-progress-fill" style="width: 0%;"></div>
+      </div>
+      <div class="proc-footer">
+        <span id="proc-counters" class="proc-counters">Đã phát: 0 · Hoàn tất: 0 · Đang chờ (In-flight): 0 / 250 · RQ mất: 0</span>
+        <div id="proc-active-tasks" class="proc-active-tasks"></div>
       </div>
     </section>
 

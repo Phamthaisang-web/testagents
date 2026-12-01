@@ -88,7 +88,7 @@ def isolate_reset(console_url: str, target_url: str, target_dep: str) -> None:
         http_json(
             f"{console_url}/api/attack/clean-all",
             method="POST",
-            payload={"targetUrl": target_url, "targetDeployment": target_dep},
+            payload={"targetUrl": target_url, "targetDeployment": target_dep, "preserveWorker": True},
             timeout=25,
         )
     except Exception:
@@ -230,12 +230,12 @@ def main() -> int:
             isolate_reset(console_url, target_url, target_dep)
 
     if args.cleanup:
-        print(f"\n{CYAN}[CLEANUP] Dang goi /api/attack/clean-all ...{RESET}")
+        print(f"\n{CYAN}[CLEANUP] Dang goi /api/attack/clean-all (preserveWorker=True) ...{RESET}")
         try:
             clean_resp = http_json(
                 f"{console_url}/api/attack/clean-all",
                 method="POST",
-                payload={"targetUrl": target_url, "targetDeployment": target_dep},
+                payload={"targetUrl": target_url, "targetDeployment": target_dep, "preserveWorker": True},
             )
             print(f"{GREEN}[CLEANUP] {clean_resp.get('message', 'Done')}{RESET}")
         except Exception as exc:

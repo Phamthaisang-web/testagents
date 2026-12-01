@@ -289,7 +289,7 @@
     const { targetUrl, targetDeployment } = getTarget();
     appendSuiteLog(`Bắt đầu kịch bản ${scenarioId} (${cfg.durationSeconds}s, mức ${cfg.intensityLevel}) -> ${targetUrl}`);
     try {
-      const data = await apiJson('/api/scenarios/run', {
+      const startRes = await apiJson('/api/scenarios/run', {
         method: 'POST',
         body: JSON.stringify({
           scenarioId,
@@ -297,13 +297,38 @@
           intensityLevel: cfg.intensityLevel,
           targetUrl,
           targetDeployment,
+          asyncMode: true,
         }),
       });
+
+      let finalResult = startRes.result;
+      if (startRes.async && startRes.jobId) {
+        let lastRenderText = '';
+        while (true) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const jobRes = await apiJson(`/api/scenarios/jobs/${encodeURIComponent(startRes.jobId)}`);
+          const job = jobRes.job || {};
+          if (job.status !== 'RUNNING') {
+            if (job.status === 'FAIL') {
+              throw new Error(job.error || job.result?.summary || 'Scenario failed');
+            }
+            finalResult = job.result;
+            break;
+          }
+          const progressText = job.liveNote || `Đang thực thi ${job.elapsedSeconds ?? 0}s / ${job.durationSeconds ?? cfg.durationSeconds}s @ mức ${cfg.intensityLevel}...`;
+          if (progressText !== lastRenderText) {
+            lastRenderText = progressText;
+            state.scenarioResults[scenarioId] = { status: 'RUNNING', summary: progressText };
+            renderCauses();
+          }
+        }
+      }
+
       state.scenarioResults[scenarioId] = {
-        status: data.result?.status || 'PASS',
-        summary: data.result?.summary || 'Hoàn tất.',
+        status: finalResult?.status || 'PASS',
+        summary: finalResult?.summary || 'Hoàn tất.',
       };
-      appendSuiteLog(`PASS ${scenarioId}: ${data.result?.summary}`, 'ok');
+      appendSuiteLog(`PASS ${scenarioId}: ${finalResult?.summary}`, 'ok');
     } catch (err) {
       state.scenarioResults[scenarioId] = { status: 'FAIL', summary: `Lỗi: ${err.message}` };
       appendSuiteLog(`FAIL ${scenarioId}: ${err.message}`, 'err');
@@ -379,27 +404,118 @@
       const res = await fetch('/api/attack/status');
       const data = await res.json();
       if (!data.success) return;
-      const st = data.stats;
+      const st = data.stats || {};
+      const activeTasks = Array.isArray(data.activeTasks) ? data.activeTasks : [];
 
-      $('#kpi-sent').textContent = st.requestsSent ?? 0;
+      const sent = st.requestsSent ?? 0;
+      const dispatched = st.requestsDispatched ?? sent;
+      const attempted = st.requestsAttempted ?? dispatched;
+      const inFlight = st.inFlightRequests ?? 0;
+      const e5xx = st.errors5xx ?? 0;
+      const netErr = st.networkErrors ?? 0;
+      const timeoutErr = st.timeoutErrors ?? 0;
+      const droppedLimit = st.requestsDroppedLimit ?? 0;
+      const lost = st.requestsLost ?? (e5xx + netErr + droppedLimit);
+      const lossDenom = Math.max(attempted, sent, 1);
+      const lossRate = (attempted > 0 || sent > 0) ? ((lost / lossDenom) * 100).toFixed(1) : '0.0';
+      const rate5xx = sent ? ((e5xx / sent) * 100).toFixed(1) : '0.0';
+      const pct = st.progressPercent ?? (st.durationSeconds ? Math.min(100, Math.round(((st.elapsedSeconds || 0) / st.durationSeconds) * 100)) : 0);
+
+      $('#kpi-sent').textContent = sent;
       $('#kpi-attack-name').textContent = st.attackName || 'Hệ thống đang chờ lệnh';
+      if ($('#kpi-sent-detail')) {
+        $('#kpi-sent-detail').textContent = `Đã phát: ${dispatched} · In-flight: ${inFlight}`;
+      }
       $('#kpi-rps').textContent = `${st.currentRps ?? 0} RPS`;
-      $('#kpi-timer').textContent = `${st.elapsedSeconds ?? 0}s / ${st.durationSeconds ?? 0}s (còn ${st.remainingSeconds ?? 0}s)`;
+      $('#kpi-timer').textContent = `${st.elapsedSeconds ?? 0}s / ${st.durationSeconds ?? 0}s (${pct}% · còn ${st.remainingSeconds ?? 0}s)`;
+      if ($('#kpi-actual-rps')) {
+        $('#kpi-actual-rps').textContent = `Thực đạt: ${st.actualRps ?? 0} RPS`;
+      }
       $('#kpi-2xx').textContent = st.success2xx ?? 0;
       $('#kpi-4xx').textContent = `4xx: ${st.errors4xx ?? 0}`;
-      $('#kpi-5xx').textContent = st.errors5xx ?? 0;
-      const rate5xx = st.requestsSent ? ((st.errors5xx / st.requestsSent) * 100).toFixed(1) : '0.0';
+      $('#kpi-5xx').textContent = e5xx;
       $('#kpi-5xx-rate').textContent = `Tỷ lệ: ${rate5xx}%`;
+
+      if ($('#kpi-lost')) $('#kpi-lost').textContent = lost;
+      if ($('#kpi-lost-rate')) $('#kpi-lost-rate').textContent = `Tỷ lệ mất: ${lossRate}%`;
+      if ($('#kpi-lost-breakdown')) {
+        $('#kpi-lost-breakdown').textContent = `Drop: ${netErr} (TO:${timeoutErr}) · 5xx: ${e5xx} · Nghẽn: ${droppedLimit}`;
+      }
+
       $('#kpi-latency').textContent = `${st.avgLatencyMs ?? 0} ms`;
-      $('#kpi-net-err').textContent = `Network Drop: ${st.networkErrors ?? 0}`;
+      $('#kpi-net-err').textContent = `Network Drop: ${netErr} · Timeout: ${timeoutErr}`;
 
       const pill = $('#pill-worker');
       if (st.isAttacking) {
         pill.className = 'pill pill-live';
-        pill.textContent = `🔥 Worker: ĐANG CHẠY (${st.currentRps} RPS · ${st.remainingSeconds}s)`;
+        pill.textContent = `🔥 Worker: ĐANG CHẠY (${st.currentRps} RPS · ${pct}% · ${st.remainingSeconds}s)`;
+      } else if (activeTasks.length > 0) {
+        pill.className = 'pill pill-live';
+        pill.textContent = `⚙️ Đang chạy ${activeTasks.length} tác vụ (${activeTasks[0].id})`;
+      } else if (st.lastStatusReason === 'COMPLETED') {
+        pill.className = 'pill pill-ok';
+        pill.textContent = `✅ Worker: Hoàn tất (${sent} RQ · Mất ${lost})`;
       } else {
         pill.className = 'pill pill-idle';
         pill.textContent = '● Worker: Đang chờ';
+      }
+
+      // Update Live Running Process Monitor
+      const procBox = $('#process-monitor');
+      if (procBox) {
+        const badge = $('#proc-status-badge');
+        const btnStopProc = $('#btn-stop-proc');
+        const reason = st.lastStatusReason || (st.isAttacking ? 'RUNNING' : 'IDLE');
+
+        procBox.classList.remove('is-running', 'is-done', 'is-idle');
+        badge.classList.remove('is-running', 'is-done', 'is-stopped', 'is-idle');
+
+        if (st.isAttacking) {
+          procBox.classList.add('is-running');
+          badge.classList.add('is-running');
+          badge.textContent = `🔥 ĐANG CHẠY · ${st.currentRps} RPS`;
+          btnStopProc?.classList.remove('hidden');
+        } else if (activeTasks.length > 0) {
+          procBox.classList.add('is-running');
+          badge.classList.add('is-running');
+          badge.textContent = `⚙️ ĐANG CHẠY TÁC VỤ (${activeTasks.length})`;
+          btnStopProc?.classList.add('hidden');
+        } else if (reason === 'COMPLETED') {
+          procBox.classList.add('is-done');
+          badge.classList.add('is-done');
+          badge.textContent = '✅ HOÀN TẤT 100%';
+          btnStopProc?.classList.add('hidden');
+        } else if (reason === 'MANUAL_STOP' || reason === 'REPLACED') {
+          procBox.classList.add('is-idle');
+          badge.classList.add('is-stopped');
+          badge.textContent = `⏹ ĐÃ DỪNG (${reason})`;
+          btnStopProc?.classList.add('hidden');
+        } else {
+          procBox.classList.add('is-idle');
+          badge.classList.add('is-idle');
+          badge.textContent = '● ĐANG CHỜ LỆNH';
+          btnStopProc?.classList.add('hidden');
+        }
+
+        $('#proc-title').textContent = st.attackId ? `${st.attackName || st.attackType}` : (activeTasks[0]?.label || 'Chưa có tiến trình tải nào đang chạy');
+        $('#proc-meta').textContent = st.attackId
+          ? `ID: ${st.attackId} · ${st.targetUrl || ''} · ${st.intensityLevel || 'medium'} / ${st.rampMode || 'gradual'}`
+          : 'Chọn kịch bản bên dưới rồi nhấn Bắt đầu để theo dõi tiến trình trực tiếp';
+        $('#proc-time-label').textContent = `${st.elapsedSeconds ?? 0}s / ${st.durationSeconds ?? 0}s (còn ${st.remainingSeconds ?? 0}s)`;
+        $('#proc-pct-label').textContent = `${pct}%`;
+        $('#proc-bar-fill').style.width = `${pct}%`;
+        $('#proc-counters').textContent = `Mục tiêu tick: ${attempted} · Đã phát: ${dispatched} · Hoàn tất: ${sent} · Đang chờ (In-flight): ${inFlight}/250 · RQ mất: ${lost} (${lossRate}%)`;
+
+        const tasksEl = $('#proc-active-tasks');
+        if (tasksEl) {
+          if (!activeTasks.length) {
+            tasksEl.innerHTML = '';
+          } else {
+            tasksEl.innerHTML = activeTasks
+              .map((t) => `<span class="proc-task-chip">⏳ ${escapeHtml(t.kind)} ${escapeHtml(t.id)} · ${t.elapsedSeconds}s/${t.durationSeconds}s (${t.progressPercent}%)</span>`)
+              .join('');
+          }
+        }
       }
 
       const logBox = $('#terminal-http-logs');
@@ -440,13 +556,17 @@
         return;
       }
 
-      k8sPill.className = 'pill pill-ok';
-      k8sPill.textContent = `☸️ K8s: Đã kết nối (${data.pods?.length || 0} Pods)`;
-      offlineBanner?.classList.add('hidden');
-
       const dep = data.deployment || {};
+      const depName = dep.name || targetDeployment;
+      const targetPods = (data.pods || []).filter((p) => (p.name || '').startsWith(`${depName}-`));
+      const readyPods = dep.ready ?? targetPods.filter((p) => p.ready).length;
+      const desiredPods = dep.desired ?? targetPods.length;
+
+      k8sPill.className = 'pill pill-ok';
+      k8sPill.textContent = `☸️ K8s: ${depName} (${readyPods}/${desiredPods} Pods)`;
+      offlineBanner?.classList.add('hidden');
       $('#k8s-deployment-box').innerHTML = `
-        <div class="kv-item"><span>Deployment</span><strong>${escapeHtml(dep.name)}</strong></div>
+        <div class="kv-item"><span>Deployment</span><strong>${escapeHtml(depName)}</strong></div>
         <div class="kv-item"><span>Version</span><strong>${escapeHtml(dep.version)}</strong></div>
         <div class="kv-item"><span>Replicas (Available / Ready / Desired)</span><strong>${dep.available ?? 0} / ${dep.ready ?? 0} / ${dep.desired ?? 0}</strong></div>
         <div class="kv-item"><span>Container Limits</span><strong>CPU: ${escapeHtml(dep.limits?.cpu || '--')} · RAM: ${escapeHtml(dep.limits?.memory || '--')}</strong></div>
@@ -562,6 +682,15 @@
       }
     });
 
+    $('#target-url')?.addEventListener('change', () => {
+      pingTarget();
+      refreshK8sStatus();
+    });
+
+    $('#target-deployment')?.addEventListener('change', () => {
+      refreshK8sStatus();
+    });
+
     $('#btn-ping').addEventListener('click', pingTarget);
 
     $('#btn-probe').addEventListener('click', async () => {
@@ -574,6 +703,7 @@
 
     $('#btn-stop').addEventListener('click', () => apiJson('/api/attack/stop', { method: 'POST' }).then(pollAttackStatus));
     $('#btn-stop-attack-main').addEventListener('click', () => apiJson('/api/attack/stop', { method: 'POST' }).then(pollAttackStatus));
+    $('#btn-stop-proc')?.addEventListener('click', () => apiJson('/api/attack/stop', { method: 'POST' }).then(pollAttackStatus));
 
     async function handleCleanAll() {
       appendSuiteLog('Đang thực thi Clean All (reset cờ chaos, xóa Pod Pending & NetworkPolicy)...');
@@ -771,7 +901,7 @@
     await Promise.all([pollAttackStatus(), refreshK8sStatus(), pingTarget()]);
     setInterval(pollAttackStatus, 1000);
     setInterval(() => {
-      if ($('#k8s-auto-refresh')?.checked && $('#tab-k8s')?.classList.contains('active')) {
+      if ($('#k8s-auto-refresh')?.checked) {
         refreshK8sStatus();
       }
     }, 5000);
