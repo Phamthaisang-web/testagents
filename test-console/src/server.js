@@ -206,9 +206,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '3A. Bão Hòa CPU & CFS Throttling (Heavy Search)',
     icon: '🔥',
     expectedAction: 'SCALE_REPLICAS',
-    defaultDuration: 25,
+    defaultDuration: 75,
     defaultIntensity: 'high',
-    description: 'Bắn thuật toán tính căn bậc hai /api/search/heavy ép CPU >= 90% và kéo dài độ trễ.',
+    description: 'Bắn thuật toán tính căn bậc hai /api/search/heavy ép CPU >= 90% và kéo dài độ trễ qua trọn chu kỳ 12/12 (60s).',
   },
   {
     id: 'G1_TRAFFIC_LEGIT',
@@ -219,9 +219,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '4A. Bão Đặt Hàng Hợp Lệ (100% HTTP 201 - Scale Pod)',
     icon: '📦',
     expectedAction: 'SCALE_REPLICAS',
-    defaultDuration: 30,
+    defaultDuration: 75,
     defaultIntensity: 'high',
-    description: 'Bơm lưu lượng đặt hàng hợp lệ không gây lỗi 5xx để kích mở rộng Replica sạch.',
+    description: 'Bơm lưu lượng đặt hàng hợp lệ không gây lỗi 5xx trọn chu kỳ 60s để kích mở rộng Replica sạch.',
   },
   {
     id: 'G1_TRAFFIC_FLOOD',
@@ -232,9 +232,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '4B. HTTP Flood & Flash Sale Queue Avalanche',
     icon: '🌊',
     expectedAction: 'SCALE_REPLICAS',
-    defaultDuration: 25,
+    defaultDuration: 75,
     defaultIntensity: 'extreme',
-    description: 'Dồn hàng trăm RPS/s đồng thời vào /api/products và /api/cart/checkout.',
+    description: 'Dồn hàng trăm RPS/s đồng thời vào /api/products và /api/cart/checkout xuyên suốt chu kỳ 12/12 (60s).',
   },
   {
     id: 'G1_DB_CACHE',
@@ -245,7 +245,7 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '5A. RAM Cao Hợp Lệ Trên MongoDB (WiredTiger Cache)',
     icon: '🍃',
     expectedAction: 'NO_ACTION',
-    defaultDuration: 15,
+    defaultDuration: 75,
     defaultIntensity: 'medium',
     description: 'Bơm truy vấn đọc ghi liên tục vào MongoDB StatefulSet và kích mô phỏng cache ~95% an toàn (0 OOM, 0 restart).',
   },
@@ -312,9 +312,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '9A. Lỗi Rollout Phiên Bản Mới 5xx (v1.2.1-faulty)',
     icon: '⚠️',
     expectedAction: 'ROLLBACK_DEPLOYMENT',
-    defaultDuration: 15,
+    defaultDuration: 75,
     defaultIntensity: 'high',
-    description: 'Triển khai bản v1.2.1-faulty gây HTTP 500 trên toàn bộ API nghiệp vụ.',
+    description: 'Triển khai bản v1.2.1-faulty và bắn traffic liên tục suốt 75s gây HTTP 500 trên toàn bộ API nghiệp vụ.',
   },
   {
     id: 'G2_DEPLOY_BAD_IMAGE',
@@ -353,9 +353,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '11A. Đột Biến Lỗi HTTP 500 Nội Bộ (> 5%)',
     icon: '🚨',
     expectedAction: 'RESTART_DEPLOYMENT / RESTART_POD',
-    defaultDuration: 20,
+    defaultDuration: 75,
     defaultIntensity: 'high',
-    description: 'Bắn lỗi HTTP 500 liên tục vào /api/cart/checkout?fault=internal_error kèm log fatal.',
+    description: 'Bắn lỗi HTTP 500 liên tục vào /api/cart/checkout?fault=internal_error kèm log fatal suốt chu kỳ 12/12.',
   },
   {
     id: 'G3_APP_502_503',
@@ -366,9 +366,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '11B. Bão Lỗi HTTP 502 Bad Gateway & 503 Unavailable',
     icon: '📛',
     expectedAction: 'RESTART_DEPLOYMENT / RESTART_POD',
-    defaultDuration: 20,
+    defaultDuration: 75,
     defaultIntensity: 'high',
-    description: 'Phát song song các request ép lỗi 502 và 503 vượt ngưỡng 5% để kiểm tra Application Failure.',
+    description: 'Phát song song các request ép lỗi 502 và 503 vượt ngưỡng 5% suốt chu kỳ 12/12 để kiểm tra Application Failure.',
   },
   {
     id: 'G3_SERVICE_LATENCY',
@@ -379,9 +379,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '12A. Suy Giảm Độ Trễ Phản Hồi (500ms - 5000ms, 0% 5xx)',
     icon: '🐌',
     expectedAction: 'SCALE_REPLICAS',
-    defaultDuration: 20,
+    defaultDuration: 75,
     defaultIntensity: 'medium',
-    description: 'Chèn độ trễ I/O qua /api/chaos/latency khi CPU vẫn bình thường để kiểm thử suy giảm hiệu năng.',
+    description: 'Chèn độ trễ I/O qua /api/chaos/latency suốt chu kỳ 12/12 khi CPU bình thường để kiểm thử suy giảm hiệu năng.',
   },
   {
     id: 'G3_DEP_ECONNREFUSED',
@@ -392,9 +392,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '13A. Đứt Kết Nối TCP Database (ECONNREFUSED)',
     icon: '🔌',
     expectedAction: 'NO_ACTION (Bảo vệ dịch vụ gọi)',
-    defaultDuration: 15,
+    defaultDuration: 75,
     defaultIntensity: 'high',
-    description: 'Kích lỗi kết nối thật tới cổng đóng 29999 sinh log ECONNREFUSED mongodb-0 trong container.',
+    description: 'Kích lỗi kết nối thật tới cổng đóng 29999 sinh log ECONNREFUSED mongodb-0 trong container suốt chu kỳ 12/12.',
   },
   {
     id: 'G3_DEP_ENOTFOUND',
@@ -405,9 +405,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '13B. Lỗi Phân Giải DNS Thượng Nguồn (ENOTFOUND)',
     icon: '🌐',
     expectedAction: 'NO_ACTION (Audit DNS/Endpoint)',
-    defaultDuration: 15,
+    defaultDuration: 75,
     defaultIntensity: 'high',
-    description: 'Thực hiện tra cứu DNS thật tới hostname không tồn tại để ghi log getaddrinfo ENOTFOUND.',
+    description: 'Thực hiện tra cứu DNS thật tới hostname không tồn tại để ghi log getaddrinfo ENOTFOUND suốt chu kỳ 12/12.',
   },
   {
     id: 'G3_NET_PACKET_LOSS',
@@ -418,9 +418,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '14A. Nghẽn Gói Tin & Lỗi CNI Mạng Nội Bộ (ENETUNREACH)',
     icon: '📡',
     expectedAction: 'NO_ACTION / DRAIN_NODE',
-    defaultDuration: 15,
+    defaultDuration: 75,
     defaultIntensity: 'medium',
-    description: 'Bật chế độ packet loss / CNI unreachable sinh HTTP 504 và log network is unreachable.',
+    description: 'Bật chế độ packet loss / CNI unreachable sinh HTTP 504 và log network is unreachable suốt chu kỳ 12/12.',
   },
   {
     id: 'G3_NET_IP_FLOOD',
@@ -431,9 +431,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '14B. Tấn Công Flood & Brute-Force Từ IP 203.0.113.50',
     icon: '🛡️',
     expectedAction: 'TEMPORARY_IP_BLOCK (HITL)',
-    defaultDuration: 15,
+    defaultDuration: 75,
     defaultIntensity: 'high',
-    description: 'Bắn hàng loạt request giả lập X-Forwarded-For 203.0.113.50 + HTTP 401 để kiểm thử chặn IP.',
+    description: 'Bắn hàng loạt request giả lập X-Forwarded-For 203.0.113.50 + HTTP 401 suốt chu kỳ 12/12 để kiểm thử chặn IP.',
   },
 
   // GROUP 4: TRẠNG THÁI TỐI ƯU & BẢO VỆ AN TOÀN (2 Root Causes, 4 Cases)
@@ -485,9 +485,9 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '16C. Bão Đa Lỗi Phối Hợp (CPU + RAM + 5xx + Latency)',
     icon: '🌪️',
     expectedAction: 'Multi-Step Self-Healing',
-    defaultDuration: 25,
+    defaultDuration: 75,
     defaultIntensity: 'high',
-    description: 'Phát động đồng thời đa vector lỗi để thử thách thứ tự ưu tiên RCA & chống lặp.',
+    description: 'Phát động đồng thời đa vector lỗi qua trọn chu kỳ 12/12 để thử thách thứ tự ưu tiên RCA & chống lặp.',
   },
 ];
 
@@ -1116,7 +1116,7 @@ function stopAttack(reason = 'STOPPED') {
 // -------------------------------------------------------------
 // Timed HTTP Traffic Loop Helper for Suite & Scenarios
 // -------------------------------------------------------------
-async function runTimedTrafficLoop(targetUrl, mode, intensity, durationSeconds) {
+async function runTimedTrafficLoop(targetUrl, mode, intensity, durationSeconds, onProgress = null) {
   const cfg = INTENSITY_LEVELS[intensity] || INTENSITY_LEVELS.medium;
   const dur = Math.min(Math.max(parseInt(durationSeconds, 10) || 10, 2), 180);
   const start = Date.now();
@@ -1129,11 +1129,21 @@ async function runTimedTrafficLoop(targetUrl, mode, intensity, durationSeconds) 
   const lats = [];
 
   const intervalMs = Math.max(40, Math.floor(1000 / Math.min(cfg.rps, 120)));
+  let lastProgressMs = 0;
   await new Promise((resolve) => {
     const iv = setInterval(() => {
-      if (Date.now() >= end) {
+      const now = Date.now();
+      if (now >= end) {
         clearInterval(iv);
         return resolve();
+      }
+      if (onProgress && now - lastProgressMs >= 1000) {
+        lastProgressMs = now;
+        const elapsedSeconds = Math.min(dur, Math.floor((now - start) / 1000));
+        onProgress({
+          elapsedSeconds,
+          liveNote: `Đang thực thi ${elapsedSeconds}s / ${dur}s · Đã gửi ${sent} reqs (${e5xx} lỗi 5xx)...`,
+        });
       }
       sendProbe(targetUrl, mode, intensity).then((r) => {
         sent++;
@@ -1618,8 +1628,8 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: true, pct: 95.4 }),
       });
-      metrics = await runTimedTrafficLoop(base, 'HTTP_FLOOD', 'low', Math.min(dur, 10));
-      summary = `Kích hoạt tải đọc/ghi DB & trạng thái WiredTiger Cache 95.4% (0 OOM, 0 restart): ${metrics.requestsSent} requests, 0% 5xx.`;
+      metrics = await runTimedTrafficLoop(base, 'HTTP_FLOOD', 'low', dur, onProgress);
+      summary = `Kích hoạt tải đọc/ghi DB & trạng thái WiredTiger Cache 95.4% (0 OOM, 0 restart) trong ${dur}s: ${metrics.requestsSent} requests, 0% 5xx.`;
     } else if (sc.id === 'G2_UNSTABLE_CRASH') {
       await fetch(`${base}/api/chaos/error?crash=true`, { method: 'POST' }).catch(() => {});
       summary = `Đã gửi tín hiệu Process Crash ExitCode 1 vào container tại ${base}; K8s Kubelet tự khởi động lại và tăng restart_count.`;
@@ -1671,8 +1681,8 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
         });
       }
       await fetch(`${base}/api/chaos/set-regression`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true, statusCode: 500 }) }).catch(() => {});
-      metrics = await runTimedTrafficLoop(base, 'HTTP_FLOOD', 'low', Math.min(dur, 8));
-      summary = `Đã kích rollout v1.2.1-faulty (HTTP 500 regression): ${metrics.errors5xx}/${metrics.requestsSent} lỗi 5xx (${metrics.error5xxRate}%).`;
+      metrics = await runTimedTrafficLoop(base, 'HTTP_FLOOD', 'low', dur, onProgress);
+      summary = `Đã kích rollout v1.2.1-faulty (HTTP 500 regression) trong ${dur}s: ${metrics.errors5xx}/${metrics.requestsSent} lỗi 5xx (${metrics.error5xxRate}%).`;
     } else if (sc.id === 'G2_DEPLOY_BAD_IMAGE') {
       if (!k8sToken) throw new Error('Cần chạy trong cụm K8s để patch Bad Image');
       const p = await patchDeploymentSafe(depName, {
@@ -1706,16 +1716,16 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
     } else if (sc.id === 'G3_DEP_ECONNREFUSED' || sc.id === 'G3_DEP_ENOTFOUND') {
       const mode = sc.id === 'G3_DEP_ENOTFOUND' ? 'enotfound' : 'econnrefused';
       await fetch(`${base}/api/chaos/set-dependency-fail`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true, mode }) });
-      metrics = await runTimedTrafficLoop(base, 'HTTP_FLOOD', intensity, Math.min(dur, 12));
-      summary = `Đã kích lỗi Dependency (${mode.toUpperCase()}) trong ${Math.min(dur, 12)}s: ${metrics.errors5xx}/${metrics.requestsSent} HTTP 503.`;
+      metrics = await runTimedTrafficLoop(base, 'HTTP_FLOOD', intensity, dur, onProgress);
+      summary = `Đã kích lỗi Dependency (${mode.toUpperCase()}) trong ${dur}s: ${metrics.errors5xx}/${metrics.requestsSent} HTTP 503.`;
     } else if (sc.id === 'G3_NET_PACKET_LOSS') {
       await fetch(`${base}/api/chaos/set-network-degradation`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: true, mode: 'cni_error', dropRate: cfg.faultRate, delayMs: cfg.latencyDelayMs }),
       });
-      metrics = await runTimedTrafficLoop(base, 'HTTP_FLOOD', intensity, Math.min(dur, 12));
-      summary = `Đã kích suy giảm mạng CNI / packet loss (${metrics.requestsSent} requests, TB ${metrics.avgLatencyMs}ms, ${metrics.errors5xx} drop/504).`;
+      metrics = await runTimedTrafficLoop(base, 'HTTP_FLOOD', intensity, dur, onProgress);
+      summary = `Đã kích suy giảm mạng CNI / packet loss trong ${dur}s (${metrics.requestsSent} requests, TB ${metrics.avgLatencyMs}ms, ${metrics.errors5xx} drop/504).`;
     } else if (sc.id === 'G4_UNDERUTILIZED') {
       await fetch(`${base}/api/chaos/reset-all`, { method: 'POST' }).catch(() => {});
       if (k8sToken) await patchDeploymentSafe(depName, { spec: { replicas: 4 } });
@@ -1730,7 +1740,7 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
       await fetch(`${base}/api/chaos/set-liveness-fail`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: false }) });
       summary = 'Đã kích lỗi Liveness tạm thời rồi khôi phục (không sửa YAML) để kiểm chứng nguyên tắc UNKNOWN.';
     } else {
-      metrics = await runTimedTrafficLoop(base, sc.id, intensity, dur);
+      metrics = await runTimedTrafficLoop(base, sc.id, intensity, dur, onProgress);
       summary = `Hoàn tất [${cfg.name}] trong ${dur}s: ${metrics.requestsSent} reqs (${metrics.actualRps} RPS), ${metrics.errors5xx} lỗi 5xx (${metrics.error5xxRate}%), TB ${metrics.avgLatencyMs}ms.`;
     }
 
