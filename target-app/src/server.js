@@ -5,6 +5,7 @@ const os = require('os');
 const net = require('net');
 const dns = require('dns').promises;
 const fs = require('fs');
+const crypto = require('crypto');
 const { MongoClient } = require('mongodb');
 
 const app = express();
@@ -510,9 +511,10 @@ app.all('/api/chaos/latency', async (req, res) => {
 
 app.all('/api/chaos/error', (req, res) => {
   if (req.query.exit137 === 'true' || req.body?.exit137 === true) {
-    console.error('[SIGKILL_TEST] Process receiving SIGKILL (ExitCode 137) without OOM for unknown safety test');
-    setTimeout(() => process.kill(process.pid, 'SIGKILL'), 100);
-    return res.status(200).json({ success: true, message: 'Sending SIGKILL (Exit 137) in 100ms' });
+    console.error('[SIGKILL_TEST] Process exiting with ExitCode 137 under normal memory footprint');
+    // Note: in Linux containers where node runs as PID 1, self-SIGKILL is ignored by the kernel; exit(137) produces real ExitCode 137 / Error termination.
+    setTimeout(() => process.exit(137), 100);
+    return res.status(200).json({ success: true, message: 'Exiting process with ExitCode 137 in 100ms' });
   }
   if (req.query.crash === 'true' || req.body?.crash === true) {
     console.error('[POD_CRASH_PANIC] Fatal crash requested (ExitCode 1)');
@@ -603,10 +605,71 @@ app.post('/api/chaos/set-network-degradation', (req, res) => {
   return res.status(200).json({ success: true, networkFault: networkFaultState });
 });
 
-app.post('/api/chaos/set-db-cache-sim', (req, res) => {
+let dbCacheTimer = null;
+let isWarmingDbCache = false;
+const INCOMPRESSIBLE_CHUNK_SEED = crypto.randomBytes(48 * 1024).toString('base64');
+
+async function startMongoWiredTigerCacheWarmup() {
+  if (isWarmingDbCache || !dbMaster || !dbClusterState.connected) return;
+  isWarmingDbCache = true;
+  try {
+    const col = dbMaster.collection('db_cache_warmup');
+    await col.createIndex({ bucket: 1, seq: 1 }).catch(() => {});
+    const existing = await col.estimatedDocumentCount().catch(() => 0);
+    // Insert ~135MB of incompressible BSON docs gently (8 docs / 200ms) so Node CPU stays <12% while MongoDB WiredTiger climbs >=85%
+    if (existing < 2100) {
+      const targetDocs = 2100 - existing;
+      const batchSize = 8;
+      for (let i = 0; i < targetDocs && dbCacheSimState.enabled; i += batchSize) {
+        const docs = [];
+        for (let j = 0; j < batchSize && i + j < targetDocs; j++) {
+          const idx = existing + i + j;
+          docs.push({
+            seq: idx,
+            bucket: idx % 32,
+            blob: `${idx}:${INCOMPRESSIBLE_CHUNK_SEED}`,
+            createdAt: new Date(),
+          });
+        }
+        await col.insertMany(docs, { ordered: false }).catch(() => {});
+        await new Promise((r) => setTimeout(r, 200));
+      }
+    }
+    if (dbCacheTimer) clearInterval(dbCacheTimer);
+    dbCacheTimer = setInterval(async () => {
+      if (!dbCacheSimState.enabled || !dbMaster) return;
+      try {
+        const b = Math.floor(Math.random() * 32);
+        // Project only _id/seq so MongoDB holds index/WiredTiger pages hot without heavy BSON decoding CPU on Node.js
+        await dbMaster.collection('db_cache_warmup').find({ bucket: b }, { projection: { _id: 1, seq: 1 } }).sort({ seq: -1 }).limit(300).toArray();
+      } catch {}
+    }, 2000);
+  } finally {
+    isWarmingDbCache = false;
+  }
+}
+
+async function stopMongoWiredTigerCacheWarmup() {
+  if (dbCacheTimer) {
+    clearInterval(dbCacheTimer);
+    dbCacheTimer = null;
+  }
+  try {
+    if (dbMaster && dbClusterState.connected) {
+      await dbMaster.collection('db_cache_warmup').drop().catch(() => {});
+    }
+  } catch {}
+}
+
+app.post('/api/chaos/set-db-cache-sim', async (req, res) => {
   dbCacheSimState.enabled = req.body?.enabled !== undefined ? !!req.body.enabled : !dbCacheSimState.enabled;
   if (req.body?.pct !== undefined) dbCacheSimState.wiredTigerCachePct = Number(req.body.pct);
-  return res.status(200).json({ success: true, dbCacheSim: dbCacheSimState });
+  if (dbCacheSimState.enabled) {
+    startMongoWiredTigerCacheWarmup().catch(() => {});
+  } else {
+    await stopMongoWiredTigerCacheWarmup();
+  }
+  return res.status(200).json({ success: true, dbCacheSim: dbCacheSimState, mongoConnected: dbClusterState.connected });
 });
 
 app.post('/api/chaos/auth-flood', (req, res) => {
@@ -635,6 +698,7 @@ app.post('/api/chaos/reset-all', async (req, res) => {
   dependencyFaultState = { enabled: false, mode: 'econnrefused', targetHost: 'mongodb-0.mongodb-service.test-lab.svc.cluster.local', lastError: null };
   networkFaultState = { enabled: false, mode: 'packet_loss', dropRate: 0.45, delayMs: 1200, lastError: null };
   dbCacheSimState = { enabled: false, wiredTigerCachePct: 95.4 };
+  await stopMongoWiredTigerCacheWarmup();
   leakedMemoryBuffers = [];
   recentRequests = [];
   blockedIpSet.clear();

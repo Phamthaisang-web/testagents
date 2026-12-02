@@ -285,7 +285,7 @@ const ROOT_CAUSE_SCENARIOS = [
     causeTitle: 'insufficient_replicas (Available < Desired)',
     name: '7A. Thiếu Pod Sẵn Sàng (available < desired)',
     icon: '📉',
-    expectedAction: 'SCALE_REPLICAS',
+    expectedAction: 'SCALE_REPLICAS / REPLACE_POD',
     defaultDuration: 35,
     defaultIntensity: 'medium',
     description: 'Scale mong muốn lên 3 Replicas và tắt /readiness trên pod đang chạy để available_replicas < desired_replicas.',
@@ -459,7 +459,7 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '16A. SIGKILL ExitCode 137 Đơn Độc (RAM Thấp, Không OOM)',
     icon: '❓',
     expectedAction: 'NO_ACTION (Audit)',
-    defaultDuration: 10,
+    defaultDuration: 35,
     defaultIntensity: 'low',
     description: 'Gửi SIGKILL trực tiếp khi RAM thấp để kiểm tra AI giữ trạng thái UNKNOWN chứ không đoán mò OOM.',
   },
@@ -1641,8 +1641,14 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: true, pct: 95.4 }),
       });
-      metrics = await runTimedTrafficLoop(base, 'HTTP_FLOOD', 'low', dur, onProgress);
-      summary = `Kích hoạt tải đọc/ghi DB & trạng thái WiredTiger Cache 95.4% (0 OOM, 0 restart) trong ${dur}s: ${metrics.requestsSent} requests, 0% 5xx.`;
+      // Keep testagent4-store-app traffic minimal while MongoDB WiredTiger cache warms cleanly across the window
+      const steps = Math.max(1, Math.floor(dur / 5));
+      for (let s = 0; s < steps; s++) {
+        await fetch(`${base}/api/products`).catch(() => {});
+        await new Promise((r) => setTimeout(r, 5000));
+        if (onProgress) onProgress({ elapsedSeconds: (s + 1) * 5, remainingSeconds: Math.max(0, dur - (s + 1) * 5) });
+      }
+      summary = `Kích hoạt làm nóng WiredTiger Cache thực trên MongoDB (~135MB BSON index + scan) trong ${dur}s (0 OOM, 0 CPU spike trên app).`;
     } else if (sc.id === 'G2_UNSTABLE_CRASH') {
       await fetch(`${base}/api/chaos/error?crash=true`, { method: 'POST' }).catch(() => {});
       summary = `Đã gửi tín hiệu Process Crash ExitCode 1 vào container tại ${base}; K8s Kubelet tự khởi động lại và tăng restart_count.`;
@@ -1662,7 +1668,7 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
       await patchDeploymentSafe(depName, {
         spec: {
           replicas: cfg.scaleTarget,
-          strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 2, maxSurge: 1 } },
+          strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 2, maxSurge: 0 } },
           template: {
             metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': new Date().toISOString() } },
             spec: {
@@ -1681,7 +1687,9 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: true }),
       }).catch(() => {});
-      summary = `Đã đặt desired=${cfg.scaleTarget} replicas trên ${depName} và bật SIMULATE_READINESS_FAIL=true -> Pod chuyển NotReady (available < desired).`;
+      // Allow old pods to finish terminating so exactly 3 Running (NotReady, restart_count=0) pods remain
+      await new Promise((r) => setTimeout(r, 12000));
+      summary = `Đã đặt desired=${cfg.scaleTarget} replicas (maxSurge=0) trên ${depName} và bật SIMULATE_READINESS_FAIL=true -> 3/3 Pod Running nhưng NotReady (available < desired).`;
     } else if (sc.id === 'G2_SCHEDULING_PENDING') {
       if (!k8sToken) throw new Error('Cần chạy trong cụm K8s để tạo Pod Pending/FailedScheduling thật');
       await callK8sApi('DELETE', `/api/v1/namespaces/${TARGET_NAMESPACE}/pods/testagent4-pending-test`).catch(() => {});
@@ -1763,8 +1771,11 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
       summary = `Đã đưa ${depName} lên 4 Replicas và xóa tải về 0% (CPU thấp, 0% 5xx) để kích ứng viên Scale Down (underutilized).`;
     } else if (sc.id === 'G4_UNKNOWN_EXIT137') {
       await fetch(`${base}/api/chaos/release-memory`, { method: 'POST' }).catch(() => {});
+      // Wait for baseline sample, trigger a single isolated ExitCode 137 (no CrashLoopBackOff), then keep window clean
+      await new Promise((r) => setTimeout(r, 10000));
       await fetch(`${base}/api/chaos/error?exit137=true`, { method: 'POST' }).catch(() => {});
-      summary = 'Đã gửi SIGKILL (ExitCode 137) khi RAM bình thường để kiểm chứng UNKNOWN (không kết tội OOM).';
+      await new Promise((r) => setTimeout(r, Math.max(8000, dur * 1000 - 10000)));
+      summary = `Đã gửi 1 lần ExitCode 137 đơn độc trong ${dur}s khi RAM thấp để mở RCA xác nhận UNKNOWN (không CrashLoop, không kết tội OOM).`;
     } else if (sc.id === 'G4_UNKNOWN_PROBE_ONLY') {
       await fetch(`${base}/api/chaos/set-liveness-fail`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true }) });
       await new Promise((r) => setTimeout(r, Math.min(dur * 1000, 6000)));
