@@ -595,6 +595,11 @@ app.post('/api/chaos/set-network-degradation', (req, res) => {
   if (req.body?.dropRate !== undefined) networkFaultState.dropRate = Number(req.body.dropRate);
   if (req.body?.delayMs !== undefined) networkFaultState.delayMs = Number(req.body.delayMs);
   console.log(`[NETWORK_DEGRADATION] enabled=${networkFaultState.enabled}, mode=${networkFaultState.mode}`);
+  if (networkFaultState.enabled) {
+    console.error(
+      `[NETWORK_DEGRADATION] CNI veth error: network is unreachable (ENETUNREACH) / packet loss enabled (mode=${networkFaultState.mode}, dropRate=${networkFaultState.dropRate}, delayMs=${networkFaultState.delayMs})`
+    );
+  }
   return res.status(200).json({ success: true, networkFault: networkFaultState });
 });
 

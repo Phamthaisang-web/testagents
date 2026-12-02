@@ -180,7 +180,7 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '1B. Ép Tràn Giới Hạn Cgroup OOMKilled (Exit 137)',
     icon: '💥',
     expectedAction: 'RESTART_POD / REPLACE_POD',
-    defaultDuration: 15,
+    defaultDuration: 30,
     defaultIntensity: 'extreme',
     description: 'Cấp phát lượng Buffer lớn vượt 512Mi container limit để kích Linux Kernel OOM-Killer thật.',
   },
@@ -286,7 +286,7 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '7A. Thiếu Pod Sẵn Sàng (available < desired)',
     icon: '📉',
     expectedAction: 'SCALE_REPLICAS',
-    defaultDuration: 15,
+    defaultDuration: 35,
     defaultIntensity: 'medium',
     description: 'Scale mong muốn lên 3 Replicas và tắt /readiness trên pod đang chạy để available_replicas < desired_replicas.',
   },
@@ -338,7 +338,7 @@ const ROOT_CAUSE_SCENARIOS = [
     name: '10A. Lỗi Cấu Hình Liveness Probe (timeoutSeconds=1 vs /health 1.4s)',
     icon: '🛠️',
     expectedAction: 'NO_ACTION (Audit YAML)',
-    defaultDuration: 20,
+    defaultDuration: 45,
     defaultIntensity: 'medium',
     description: 'Patch Liveness Probe xuống timeoutSeconds=1, failureThreshold=1 và bật /health delay 1.4s (app vẫn UP 200).',
   },
@@ -1128,7 +1128,11 @@ async function runTimedTrafficLoop(targetUrl, mode, intensity, durationSeconds, 
   let netErr = 0;
   const lats = [];
 
-  const intervalMs = Math.max(40, Math.floor(1000 / Math.min(cfg.rps, 120)));
+  const tickMs = 100;
+  const targetRps = Math.max(1, Number(cfg.rps) || 20);
+  const maxInFlight = Math.max((Number(cfg.concurrency) || 10) * 4, Math.min(targetRps, 200));
+  let fractionalCarry = 0;
+  let inFlight = 0;
   let lastProgressMs = 0;
   await new Promise((resolve) => {
     const iv = setInterval(() => {
@@ -1145,15 +1149,23 @@ async function runTimedTrafficLoop(targetUrl, mode, intensity, durationSeconds, 
           liveNote: `Đang thực thi ${elapsedSeconds}s / ${dur}s · Đã gửi ${sent} reqs (${e5xx} lỗi 5xx)...`,
         });
       }
-      sendProbe(targetUrl, mode, intensity).then((r) => {
-        sent++;
-        if (r.duration) lats.push(r.duration);
-        if (r.status >= 200 && r.status < 400) s2xx++;
-        else if (r.status >= 500) e5xx++;
-        else if (r.status >= 400) e4xx++;
-        else netErr++;
-      });
-    }, intervalMs);
+      fractionalCarry += (targetRps * tickMs) / 1000;
+      const toLaunch = Math.floor(fractionalCarry);
+      fractionalCarry -= toLaunch;
+      for (let k = 0; k < toLaunch; k++) {
+        if (inFlight >= maxInFlight) break;
+        inFlight++;
+        sendProbe(targetUrl, mode, intensity).then((r) => {
+          inFlight = Math.max(0, inFlight - 1);
+          sent++;
+          if (r.duration) lats.push(r.duration);
+          if (r.status >= 200 && r.status < 400) s2xx++;
+          else if (r.status >= 500) e5xx++;
+          else if (r.status >= 400) e4xx++;
+          else netErr++;
+        });
+      }
+    }, tickMs);
   });
 
   await new Promise((r) => setTimeout(r, 400));
@@ -1398,6 +1410,7 @@ async function cleanupTestArtifacts(targetUrl, depName) {
       await patchDeploymentSafe(depName, {
         spec: {
           replicas: 2,
+          strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: '25%', maxSurge: '25%' } },
           template: {
             metadata: { annotations: { 'app.kubernetes.io/version': 'v1.0.0-stable', 'kubectl.kubernetes.io/restartedAt': new Date().toISOString() } },
             spec: {
@@ -1414,7 +1427,7 @@ async function cleanupTestArtifacts(targetUrl, depName) {
                     { name: 'SIMULATE_PROBE_DELAY_MS', value: '0' },
                   ],
                   livenessProbe: { httpGet: { path: '/health', port: 8080 }, initialDelaySeconds: 12, periodSeconds: 10, timeoutSeconds: 8, failureThreshold: 6 },
-                  readinessProbe: { httpGet: { path: '/health', port: 8080 }, initialDelaySeconds: 8, periodSeconds: 5, timeoutSeconds: 6, failureThreshold: 4 },
+                  readinessProbe: { httpGet: { path: '/readiness', port: 8080 }, initialDelaySeconds: 8, periodSeconds: 5, timeoutSeconds: 6, failureThreshold: 4 },
                 },
               ],
             },
@@ -1646,13 +1659,29 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
       summary = `Đã patch ${depName} sang v1.2.2-crash (SIMULATE_FATAL_CRASH=true, K8s HTTP ${p.status}) gây CrashLoopBackOff thật.`;
     } else if (sc.id === 'G2_INSUFFICIENT_REPLICAS') {
       if (!k8sToken) throw new Error('Cần chạy trong cụm K8s để tạo insufficient_replicas thật');
-      await patchDeploymentSafe(depName, { spec: { replicas: cfg.scaleTarget } });
+      await patchDeploymentSafe(depName, {
+        spec: {
+          replicas: cfg.scaleTarget,
+          strategy: { type: 'RollingUpdate', rollingUpdate: { maxUnavailable: 2, maxSurge: 1 } },
+          template: {
+            metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': new Date().toISOString() } },
+            spec: {
+              containers: [
+                {
+                  name: containerName,
+                  env: [{ name: 'SIMULATE_READINESS_FAIL', value: 'true' }],
+                },
+              ],
+            },
+          },
+        },
+      });
       await fetch(`${base}/api/chaos/set-readiness-fail`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ enabled: true }),
       }).catch(() => {});
-      summary = `Đã đặt desired=${cfg.scaleTarget} replicas trên ${depName} và tắt /readiness -> Pod chuyển NotReady (available < desired).`;
+      summary = `Đã đặt desired=${cfg.scaleTarget} replicas trên ${depName} và bật SIMULATE_READINESS_FAIL=true -> Pod chuyển NotReady (available < desired).`;
     } else if (sc.id === 'G2_SCHEDULING_PENDING') {
       if (!k8sToken) throw new Error('Cần chạy trong cụm K8s để tạo Pod Pending/FailedScheduling thật');
       await callK8sApi('DELETE', `/api/v1/namespaces/${TARGET_NAMESPACE}/pods/testagent4-pending-test`).catch(() => {});
@@ -1700,11 +1729,13 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
         await patchDeploymentSafe(depName, {
           spec: {
             template: {
+              metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': new Date().toISOString() } },
               spec: {
                 containers: [
                   {
                     name: containerName,
-                    livenessProbe: { httpGet: { path: '/health', port: 8080 }, initialDelaySeconds: 2, periodSeconds: 5, timeoutSeconds: 1, failureThreshold: 1 },
+                    env: [{ name: 'SIMULATE_PROBE_DELAY_MS', value: '1400' }],
+                    livenessProbe: { httpGet: { path: '/health', port: 8080 }, initialDelaySeconds: 2, periodSeconds: 15, timeoutSeconds: 1, failureThreshold: 1 },
                   },
                 ],
               },
@@ -1712,7 +1743,7 @@ async function executeScenarioCore({ sc, intensity, dur, targetUrl, depName, onP
           },
         });
       }
-      summary = `Đã patch livenessProbe.timeoutSeconds=1, failureThreshold=1 trên ${depName} và bật /health delay 1400ms (app vẫn 200 UP).`;
+      summary = `Đã patch livenessProbe.timeoutSeconds=1, failureThreshold=1 và SIMULATE_PROBE_DELAY_MS=1400 trên ${depName} (app vẫn 200 UP).`;
     } else if (sc.id === 'G3_DEP_ECONNREFUSED' || sc.id === 'G3_DEP_ENOTFOUND') {
       const mode = sc.id === 'G3_DEP_ENOTFOUND' ? 'enotfound' : 'econnrefused';
       await fetch(`${base}/api/chaos/set-dependency-fail`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled: true, mode }) });

@@ -62,7 +62,7 @@ spec:
             failureThreshold: 6
           readinessProbe:
             httpGet:
-              path: /health
+              path: /readiness
               port: 8080
             initialDelaySeconds: 8
             periodSeconds: 5
